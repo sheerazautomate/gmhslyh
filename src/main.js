@@ -172,7 +172,19 @@ app.addEventListener('change',async e=>{try{
  }
  }catch(ex){err(ex);}});
 app.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;try{
- if(f.id==='loginForm'){const form=new FormData(f);const email=loginEmail(form.get('username'));check(await db.auth.signInWithPassword({email,password:form.get('password')}));await load();return;}
+ if(f.id==='loginForm'){
+  const form=new FormData(f),username=String(form.get('username')).trim().toLowerCase();
+  const email=loginEmail(username),password=String(form.get('password'));
+  let signed=await db.auth.signInWithPassword({email,password});
+  // One-time recovery for a legacy principal account seeded directly in auth.users.
+  // The repair endpoint checks a bcrypt hash before using the Supabase Admin API.
+  if(signed.error && username==='principal' && /invalid login credentials/i.test(signed.error.message)){
+    const repaired=await db.functions.invoke('repair-principal',{body:{username,password}});
+    if(repaired.data?.ok && !repaired.error)signed=await db.auth.signInWithPassword({email,password});
+    else if(repaired.error && repaired.error.name!=='FunctionsHttpError')throw Error('Account repair service unavailable. Please tell the administrator.');
+  }
+  check(signed);await load();return;
+ }
  if(f.id==='entryForm'){
   const r=state.rows.find(x=>x.id===Number(f.dataset.class)),raw=f.elements.count.value;
   if(raw===''||!Number.isInteger(Number(raw)))throw Error('Enter a whole number');
