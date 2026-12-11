@@ -1,0 +1,14 @@
+# Live acceptance checklist (requires a fresh test Supabase project)
+
+Apply migrations 001 then 002. Create test principal and two teachers via the app. Assign ECE and Kachi to teacher A and 1st to teacher B. Do **not** use a service-role key in browser tests.
+
+1. Sign in as A: ECE and Kachi are visible, 1st is not. Enter ECE 20/22 and Kachi 10/13. Principal's register must show absent 2 and 3, with the sum matching the class rows.
+2. As A, call `supabase.from('daily_attendance').select('*').eq('class_id', firstClassId)`; result must be empty. Attempt `supabase.rpc('save_attendance',{payload:{class_id:firstClassId,date:today,present:1}})`; it must fail. Direct `insert`/`update` into daily_attendance must fail. `set_day_finalization`, `verify_attendance`, `unlock_attendance` must fail. `select` on attendance_audit must return no rows. Check a different teacher's points are not readable.
+3. Submit ECE offline, close/reopen while offline, check pending indicator; reconnect. One official row appears (primary key class/date). Edit it and confirm `attendance_audit` contains old and new values. Try switching to B before sync; queued entry must **not** be replayed under B's identity.
+4. As principal, enter 1st for today and yesterday. Both rows show `source='principal_on_behalf'`, principal ID and locked=true. B sees the notice and cannot overwrite. Principal can unlock, then B can edit **today** only.
+5. As A, submit 90% (e.g. 9/10 strength) and have principal correct to 80% (8/10). Check `teacher_reported_present=9`, official present=8, `verification='corrected'`, locked=true, `verified_by` populated. Register, summary, discrepancy, dashboard and exported workbook must use 8. A cannot write verification fields. Principal may unlock this row; the next teacher edit resets its check to not_checked while audit keeps the correction. Then submit another class/date and mark verified: reported and official values remain equal.
+6. Change strength effective tomorrow; yesterday's `strength_snapshot` and old print remain unchanged. Attempt UPDATE/DELETE on class_strength using the principal's browser client: both must be denied. Add a new effective-dated row instead.
+7. With missing classes, print shows `INCOMPLETE` and blank class values. Fill all classes including actual strengths for 9-B/9-D, finalize, print and inspect wet-signature column and A4 fit on Android Chrome. Reopen/edit/refinalize: revision is 2. Teacher cannot finalize/reopen. Verify Urdu glyphs are joined, right-to-left and not mirrored.
+8. Mark a date holiday and make sure it is omitted from monthly working-day summary. Test leap February, 4 weekly blocks, combined ECE/Kachi incharge, and a corrected entry in the full report.
+
+These checks are **not automated by `npm test`**. Record actual results before calling either phase production-ready.

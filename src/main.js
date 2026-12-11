@@ -1,0 +1,195 @@
+import {createClient} from '@supabase/supabase-js';
+import {karachiDate,displayDate,pct,totals,safe,loginEmail,isPrincipal} from './core.js';
+import {lang,t,setLanguage} from './i18n.js';
+import {queueEntry,queued,syncQueue} from './offline.js';
+import {printRegister,downloadExcel,downloadBackup} from './print.js';
+import {isoDays,monthRange,blocksForMonth,summarize,discrepancies} from './summary.js';
+import {printDocument,summaryTable,exportSummary,discrepancyTable,exportDiscrepancies} from './report-export.js';
+import {buildFullData,printFullReport,exportFullReport} from './full-report.js';
+import './style.css';
+
+const app=document.querySelector('#app');
+const url=import.meta.env.VITE_SUPABASE_URL, key=import.meta.env.VITE_SUPABASE_ANON_KEY;
+const db=url&&key?createClient(url,key):null;
+const state={profile:null,view:'home',date:karachiDate(),rows:[],classes:[],profiles:[],assignments:[],settings:{},finalization:null,pending:0,error:'',busy:false,ready:false,noticeEntries:[],month:karachiDate().slice(0,7),report:null,schoolDay:null,fullReport:null,fullRange:null,dashboard:null};
+const setting = k => state.settings[k];
+const cacheKey = (suffix) => `school:${state.profile?.id}:${suffix}`;
+function saveCache(suffix,value){try{localStorage.setItem(cacheKey(suffix),JSON.stringify(value));}catch{}}
+function readCache(suffix){try{return JSON.parse(localStorage.getItem(cacheKey(suffix))||'null');}catch{return null;}}
+function notice(message,type='error'){state.error=message;render();setTimeout(()=>{if(state.error===message){state.error='';render();}},7000);}
+function err(e){notice(e?.message||String(e));}
+function check(result){if(result.error) throw result.error;return result.data;}
+function inputDate(id,value=state.date){return `<input type="date" id="${id}" value="${safe(value)}">`;}
+function nameFor(c){const ass=state.assignments.filter(a=>a.class_id===c.id).map(a=>state.profiles.find(p=>p.id===a.profile_id)?.full_name).filter(Boolean);return ass.join('، ')||c.seed_incharge_name||'—';}
+async function updatePending(){state.pending=(await queued()).filter(x=>x.actor_id===state.profile?.id).length;const el=document.querySelector('#status');if(el) el.innerHTML=statusText();}
+function statusText(){return `${navigator.onLine?'● '+t('synced'):'● '+t('offline')} ${state.pending?` · ${state.pending} ${t('pending')}`:''}`;}
+async function load() {
+ if(!db)return render();
+ const {data:{session}}=await db.auth.getSession();
+ if(!session){state.profile=null;state.ready=true;return render();}
+ try {
+  try{state.profile=check(await db.from('profiles').select('*').eq('id',session.user.id).single());saveCache('profile',state.profile);}
+  catch(e){if(navigator.onLine)throw e;state.profile=JSON.parse(localStorage.getItem(`school:${session.user.id}:profile`)||'null');if(!state.profile)throw e;}
+  if(!state.profile.active)throw Error('Account disabled');
+  try{await refresh();}catch(e){if(navigator.onLine)throw e;const cached=readCache('base');if(!cached)throw e;Object.assign(state,cached);const rows=readCache(`rows:${state.date}`);if(rows)state.rows=rows;else await loadRows();await updatePending();state.error='Offline: showing last saved data. Pending entries will sync when online.';}
+  state.ready=true;render();
+  if(navigator.onLine) await flush();
+ }catch(e){state.ready=true;err(e);}
+}
+async function refresh(){
+ const principal=isPrincipal(state.profile);
+ const [classes,assignments,settings,profiles]=await Promise.all([
+  db.from('classes').select('*').eq('active',true).order('sort_order'),
+  db.from('class_incharges').select('class_id,profile_id'),
+  db.from('settings').select('key,value'),
+  principal?db.from('profiles').select('id,full_name,designation,phone,username,role').order('full_name'):Promise.resolve({data:[],error:null})
+ ]);
+ state.classes=check(classes);state.assignments=check(assignments);state.settings=Object.fromEntries(check(settings).map(s=>[s.key,s.value]));state.profiles=check(profiles);
+ await loadRows();
+ if(principal)await loadDashboard();
+ if(!principal){const cutoff=karachiDate(new Date(Date.now()-30*86400000));state.noticeEntries=check(await db.from('daily_attendance').select('class_id,date,present,teacher_reported_present,source,verification').gte('date',cutoff).or('locked_by_principal.eq.true,verification.eq.corrected').order('date',{ascending:false}).limit(20));}
+ saveCache('base',{classes:state.classes,assignments:state.assignments,settings:state.settings,profiles:state.profiles,noticeEntries:state.noticeEntries});await updatePending();
+}
+async function loadRows(){
+ if(!state.profile)return;
+ if(!navigator.onLine){const saved=readCache(`rows:${state.date}`);if(saved){state.rows=saved;return;}}
+ const principal=isPrincipal(state.profile);
+ const myIds=state.assignments.filter(a=>a.profile_id===state.profile.id).map(a=>a.class_id);
+ const cs=state.classes.filter(c=>principal||myIds.includes(c.id));
+ const [strengths,entries,final,schoolDay]=await Promise.all([
+  db.from('class_strength').select('*').lte('effective_from',state.date),
+  db.from('daily_attendance').select('*').eq('date',state.date),
+  principal?db.from('day_finalization').select('*').eq('date',state.date).maybeSingle():Promise.resolve({data:null,error:null}),
+  db.from('school_days').select('*').eq('date',state.date).maybeSingle()
+ ]);
+ const ss=check(strengths),es=check(entries);state.finalization=check(final);state.schoolDay=check(schoolDay);
+ state.rows=cs.map(c=>{
+  const entry=es.find(e=>e.class_id===c.id)||null;
+  const historical=ss.filter(s=>s.class_id===c.id).sort((a,b)=>b.effective_from.localeCompare(a.effective_from))[0];
+  return {...c,strength:entry?.strength_snapshot??historical?.strength??null,entry,incharge_name:nameFor(c)};
+ });
+ saveCache(`rows:${state.date}`,state.rows);
+}
+function shell(content){const principal=isPrincipal(state.profile);return `<header class="appbar"><h1>${safe(setting('school_name')||'روزنامچہ حاضری')}</h1><button data-action="language">${lang==='ur'?'English':'اردو'}</button></header><nav><button data-view="home">${principal?t('dashboard'):t('myClasses')}</button>${principal?`<button data-view="register">${t('register')}</button><button data-view="summary">${t('summary')}</button><button data-view="fullReport">Full report</button><button data-view="discrepancies">${t('discrepancies')}</button><button data-view="settings">${t('settings')}</button>`:''}<button class="secondary" data-action="logout">${t('logout')}</button></nav><main>${state.error?`<div class="error" role="alert">${safe(state.error)}</div>`:''}${content}</main><div class="status" id="status" role="status">${statusText()}</div><dialog id="entryDialog"></dialog>`;}
+function render(){
+ if(!db){app.innerHTML=`<main class="login card"><h2>روزنامچہ حاضری</h2><p>Configure Supabase to start. Copy <code>.env.example</code> to <code>.env</code> and enter the project URL and public anon key. See README.md.</p></main>`;return;}
+ if(!state.ready){app.innerHTML='<main>Loading…</main>';return;}
+ if(!state.profile){app.innerHTML=`<header class="appbar"><h1>روزنامچہ حاضری</h1><button data-action="language">${lang==='ur'?'English':'اردو'}</button></header><main class="login card"><h2>${t('login')}</h2>${state.error?`<div class="error">${safe(state.error)}</div>`:''}<form id="loginForm"><label>${t('username')}<input name="username" autocomplete="username" required></label><label>${t('pin')}<input name="password" type="password" autocomplete="current-password" required></label><div class="actions"><button>${t('login')}</button></div></form></main>`;return;}
+ app.innerHTML=shell(state.view==='settings'&&isPrincipal(state.profile)?settingsView():state.view==='register'&&isPrincipal(state.profile)?registerView():state.view==='summary'&&isPrincipal(state.profile)?summaryView():state.view==='fullReport'&&isPrincipal(state.profile)?fullReportView():state.view==='discrepancies'&&isPrincipal(state.profile)?discrepancyView():homeView());
+}
+function dateBar(){return `<div class="row"><label>${t('date')}${inputDate('datePicker')}</label><span class="badge">${displayDate(state.date)}</span></div>`;}
+function verificationMark(entry){return entry?.verification==='verified'?'✓':entry?.verification==='corrected'?'✗':entry?.source==='principal_on_behalf'?'*':'';}
+function entryCard(r){return `<div class="card"><div class="space"><h3>${safe(lang==='ur'?r.label_ur:r.label_en)}</h3><span class="badge">${r.entry?.source==='principal_on_behalf'?t('principalEntry'):r.entry?t('synced'):t('missing')} ${verificationMark(r.entry)}</span></div><p class="muted">${safe(r.incharge_name)} · ${t('strength')}: <b>${r.strength??t('missingStrength')}</b></p>${r.entry?`<p>${t('present')}: <b>${r.entry.present}</b> · ${t('absent')}: <b>${r.strength-r.entry.present}</b> · ${t('percent')}: <b>${pct(r.entry.present,r.strength)}%</b></p>`:''}${r.entry?.locked_by_principal&&!isPrincipal(state.profile)?`<p class="warn">${t('locked')}</p>`:''}${!r.entry||isPrincipal(state.profile)||(!r.entry.locked_by_principal&&state.date===karachiDate())?`<button data-entry="${r.id}" ${r.strength===null||!!state.finalization?.finalized_at?'disabled':''}>${t('enter')}</button>`:''}</div>`;}
+function homeView(){
+ const principal=isPrincipal(state.profile),rs=state.rows,done=rs.filter(r=>r.entry),missing=rs.filter(r=>!r.entry),sum=totals(rs),statuses={verified:done.filter(r=>r.entry.verification==='verified').length,corrected:done.filter(r=>r.entry.verification==='corrected').length,notChecked:done.filter(r=>r.entry.verification==='not_checked').length};
+ return `<h2>${principal?t('dashboard'):t('myClasses')}</h2>${!principal&&state.noticeEntries.length?`<div class="card"><h3>Principal updates</h3>${state.noticeEntries.map(n=>`<p class="warn">${safe(state.classes.find(c=>c.id===n.class_id)?.label_ur||'')} · ${displayDate(n.date)} — ${n.verification==='corrected'?`Principal corrected: ${n.teacher_reported_present} → ${n.present}`:n.verification==='verified'?t('verified'):`${t('principalEntry')}: ${n.present}`}</p>`).join('')}</div>`:''}${dateBar()}${state.schoolDay?.is_working===false?`<div class="warn">${t('holiday')}: ${safe(state.schoolDay.note||'')}</div>`:''}${principal?`<div class="grid"><div class="card"><div class="muted">${t('complete')}</div><div class="stat">${done.length} / ${rs.length}</div></div><div class="card"><div class="muted">${t('percent')}</div><div class="stat">${pct(sum.present,sum.countedStrength)}%</div><small>Submitted classes only · ${sum.submitted}</small></div></div><div class="grid"><div class="card">This week <div class="stat">${state.dashboard?.week??'—'}%</div></div><div class="card">This month <div class="stat">${state.dashboard?.month??'—'}%</div></div></div><div class="card"><h3>Last 30 days</h3>${trendChart(state.dashboard?.byDay||[])}</div><div class="card">${t('verified')}: ${statuses.verified} · ${t('corrected')}: ${statuses.corrected} · ${t('notChecked')}: ${statuses.notChecked} <button class="secondary" data-view="discrepancies">${t('report')}</button></div><div class="actions"><button data-view="register">${t('register')}</button><button data-action="print">${t('print')}</button></div><h3>${t('missing')} (${missing.length})</h3><div class="grid">${missing.map(r=>entryCard(r)+reminder(r)).join('')||`<p class="success">${t('complete')}</p>`}</div><h3>Highest 5 / Lowest 5</h3><div class="grid"><div class="card">${[...done].sort((a,b)=>pct(b.entry.present,b.strength)-pct(a.entry.present,a.strength)).slice(0,5).map(r=>`<p>${safe(r.label_ur)} · ${pct(r.entry.present,r.strength)}%</p>`).join('')}</div><div class="card">${[...done].sort((a,b)=>pct(a.entry.present,a.strength)-pct(b.entry.present,b.strength)).slice(0,5).map(r=>`<p>${safe(r.label_ur)} · ${pct(r.entry.present,r.strength)}%</p>`).join('')}</div></div><h3>${t('allClasses')}</h3>`:''}<div class="grid">${(principal?done:rs).map(entryCard).join('')||`<p>${t('empty')}</p>`}</div>`;
+}
+async function fetchAll(table){const all=[];for(let from=0;;from+=1000){const rows=check(await db.from(table).select('*').range(from,from+999));all.push(...rows);if(rows.length<1000)return all;}}
+function reminder(r){const assignment=state.assignments.find(a=>a.class_id===r.id),phone=state.profiles.find(p=>p.id===assignment?.profile_id)?.phone?.replace(/\D/g,'');if(!phone)return '';const msg=encodeURIComponent(`Please submit attendance for ${r.label_en} on ${displayDate(state.date)}. ${setting('school_name')}`);return `<a href="https://wa.me/${safe(phone)}?text=${msg}" target="_blank" rel="noopener">${t('reminder')} · ${safe(r.label_en)}</a>`;}
+async function loadDashboard(){
+ const today=karachiDate(),start=new Date(Date.parse(today+'T00:00:00Z')-29*86400000).toISOString().slice(0,10);
+ const entries=await fetchRange('daily_attendance','date',start,today);
+ const byDay=isoDays(start,today).map(date=>{const rows=entries.filter(e=>e.date===date),present=rows.reduce((n,e)=>n+e.present,0),strength=rows.reduce((n,e)=>n+e.strength_snapshot,0);return {date,percent:strength?pct(present,strength):null,present,strength};});
+ const aggregate=rows=>{const known=rows.filter(r=>r.percent!==null),present=known.reduce((n,r)=>n+r.present,0),strength=known.reduce((n,r)=>n+r.strength,0);return strength?pct(present,strength):null;};
+ const current=new Date(today+'T00:00:00Z'),monday=new Date(current);monday.setUTCDate(current.getUTCDate()-(current.getUTCDay()+6)%7);
+ state.dashboard={byDay,week:aggregate(byDay.filter(r=>r.date>=monday.toISOString().slice(0,10))),month:aggregate(byDay.filter(r=>r.date.slice(0,7)===today.slice(0,7)))};
+}
+function trendChart(days){const plotted=days.filter(x=>x.percent!==null);if(!plotted.length)return `<p>${t('empty')}</p>`;const w=420,h=100,points=days.map((x,i)=>x.percent===null?null:`${Math.round(i*w/Math.max(1,days.length-1))},${h-Math.round(x.percent)}`).filter(Boolean).join(' ');return `<svg role="img" aria-label="Last 30 days attendance trend" viewBox="0 0 420 110" style="width:100%;height:130px;background:#f1f7f2"><line x1="0" y1="100" x2="420" y2="100" stroke="#8db2a2"/><polyline fill="none" stroke="#155c4c" stroke-width="3" points="${points}"/></svg>`;}
+async function fetchRange(table,column,start,end,secondary='class_id'){const all=[];for(let from=0;;from+=1000){const rows=check(await db.from(table).select('*').gte(column,start).lte(column,end).order(column).order(secondary).range(from,from+999));all.push(...rows);if(rows.length<1000)return all;}}
+async function loadReport(){
+ const [start,end]=monthRange(state.month);
+ const last=end>karachiDate()?karachiDate():end;
+ const [entries,strengths,holidays]=await Promise.all([fetchRange('daily_attendance','date',start,end),db.from('class_strength').select('*').lte('effective_from',end),db.from('school_days').select('*').gte('date',start).lte('date',end)]);
+ const days=last<start?[]:isoDays(start,last).filter(d=>{
+  const override=check(holidays).find(h=>h.date===d);
+  return override?override.is_working:!(setting('weekend_days')||[0]).includes(new Date(`${d}T00:00:00Z`).getUTCDay());
+ });
+ const data=check(strengths),blocks=blocksForMonth(state.month,setting('summary_block_period'));
+ const groups=summarize(state.classes,state.assignments,state.profiles,entries,data,days,blocks,setting('summary_aggregation'));
+ const gaps=discrepancies(entries,state.assignments,state.profiles,state.classes);
+ const missing=days.flatMap(date=>state.classes.filter(c=>!entries.some(e=>e.class_id===c.id&&e.date===date)).map(c=>`${date} ${c.label_ur}`));
+ state.report={days,entries,strengths:data,holidays:check(holidays),blocks,groups,gaps,missing};
+}
+function reportHeader(){return `<label>${t('month')}<input id="monthPicker" type="month" value="${safe(state.month)}"></label>${state.report?.missing.length?`<p class="warn">${t('incomplete')}: ${state.report.missing.length} class-days ${safe(state.report.missing.slice(0,10).join('، '))}${state.report.missing.length>10?'…':''}</p>`:`<p class="success">${t('complete')}</p>`}`;}
+function fullReportView(){return `<h2>Full report</h2><form id="fullReportForm" class="card"><label>Period<select name="period"><option value="day">Day</option><option value="week">Week from date</option><option value="month" selected>Month</option><option value="custom">Custom range</option></select></label><label>From / reference date${inputDate('reportStart',state.fullRange?.start||state.date)}</label><label>To (custom range only)${inputDate('reportEnd',state.fullRange?.end||state.date)}</label><button>Build report</button></form>${state.fullReport?`<div class="card"><h3>${displayDate(state.fullReport.start)} — ${displayDate(state.fullReport.end)}</h3><p>${state.fullReport.daily.length} ${t('workingDay')} · ${t('percent')}: ${state.fullReport.average}% · ${state.fullReport.missing.length} missing class-days</p>${state.fullReport.missing.length?`<p class="warn">INCOMPLETE: ${safe(state.fullReport.missing.slice(0,15).join('، '))}${state.fullReport.missing.length>15?'…':''}</p>`:`<p class="success">${t('complete')}</p>`}<div class="actions"><button data-action="fullPrint">${t('print')}</button><button data-action="fullExcel">${t('excel')}</button></div><p>Cover · school summary · class grid · incharge summary · verification · teacher totals · signature.</p></div>`:''}`;}
+async function loadFullReport(start,end){
+ if(end>karachiDate())throw Error('Choose a period ending today or earlier');
+ const calendar=isoDays(start,end),[entries,strengths,holidays,points]=await Promise.all([
+  fetchRange('daily_attendance','date',start,end),db.from('class_strength').select('*').lte('effective_from',end),db.from('school_days').select('*').gte('date',start).lte('date',end),fetchRange('teacher_points','date',start,end,'id')
+ ]);
+ const days=calendar.filter(d=>{const override=check(holidays).find(h=>h.date===d);return override?override.is_working:!(setting('weekend_days')||[0]).includes(new Date(`${d}T00:00:00Z`).getUTCDay());});
+ state.fullReport=buildFullData({classes:state.classes,assignments:state.assignments,profiles:state.profiles,entries,strengths:check(strengths),days,start,end,school:setting('school_name'),emis:setting('emis'),generatedBy:state.profile.full_name,points});
+ state.fullRange={start,end};
+}
+function summaryView(){if(!state.report)return `<h2>${t('summary')}</h2>${reportHeader()}<p>Loading…</p>`;const groups=state.sortLowest?[...state.report.groups].sort((a,b)=>(a.blocks.at(-1)?.class.percent??100)-(b.blocks.at(-1)?.class.percent??100)):state.report.groups;
+ return `<h2>${t('summary')}</h2>${reportHeader()}<p>${state.report.days.length} ${t('workingDay')} · ${t('aggregation')}: ${t(setting('summary_aggregation')==='total'?'sum':'average')}</p><div class="actions"><button class="secondary" data-action="lowest">Lowest first ${state.sortLowest?'✓':''}</button><button data-action="summaryPrint">${t('print')}</button><button data-action="summaryExcel">${t('excel')}</button></div><div class="tablewrap">${summaryTable(groups,state.report.blocks)}</div>`;
+}
+function discrepancyView(){if(!state.report)return `<h2>${t('discrepancies')}</h2>${reportHeader()}<p>Loading…</p>`;return `<h2>${t('discrepancies')}</h2>${reportHeader()}<div class="actions"><button data-action="discrepancyPrint">${t('print')}</button><button data-action="discrepancyExcel">${t('excel')}</button></div><div class="tablewrap">${discrepancyTable(state.report.gaps)}</div>`;}
+function registerView(){const rs=state.rows,sum=totals(rs),missing=rs.filter(r=>!r.entry||r.strength===null);return `<h2>${t('register')}</h2>${dateBar()}${state.schoolDay?.is_working===false?`<p class="warn">${t('holiday')}: ${safe(state.schoolDay.note||'')}</p>`:''}<div class="${missing.length?'warn':'success'}">${missing.length?`${t('incomplete')}: ${missing.map(r=>safe(r.label_ur)).join('، ')}`:t('complete')}${state.pending?`<br>${t('exportWarning')}`:''}</div>${state.finalization?.finalized_at?`<p class="badge">${t('finalize')} · ${t('revision')} ${state.finalization.revision}</p>`:state.finalization?.revision>1?`<p class="badge">${t('revision')} ${state.finalization.revision}</p>`:''}<div class="actions"><button data-action="print">${t('print')}</button><button data-action="excel">${t('excel')}</button><button class="secondary" data-action="backup">${t('backup')}</button><button class="${state.finalization?.finalized_at?'danger':'secondary'}" data-action="finalize" ${missing.length&&!state.finalization?.finalized_at?'disabled':''}>${state.finalization?.finalized_at?t('reopen'):t('finalize')}</button></div><div class="tablewrap"><table><thead><tr><th>جماعت مع فریق</th><th>${t('strength')}</th><th>${t('absent')}</th><th>${t('present')}</th><th>${t('percent')}</th><th>${t('incharge')}</th><th>${t('status')}</th></tr></thead><tbody>${rs.map(r=>`<tr class="${r.entry?'':'missing'}"><td><button class="secondary" data-entry="${r.id}" ${r.strength===null||!!state.finalization?.finalized_at?'disabled':''}>${safe(r.label_ur)}</button></td><td>${r.strength??'—'}</td><td>${r.entry?r.strength-r.entry.present:'—'}</td><td>${r.entry?.present??'—'}</td><td>${r.entry?pct(r.entry.present,r.strength)+'%':'—'}</td><td>${safe(r.incharge_name)}</td><td>${verificationMark(r.entry)} ${r.entry?t('synced'):t('missing')}</td></tr>`).join('')}<tr><th>${t('total')}</th><th>${sum.strength}</th><th>${sum.absent}</th><th>${sum.present}</th><th>${pct(sum.present,sum.countedStrength)}%</th><td colspan="2">${sum.submitted}/${rs.length}</td></tr></tbody></table></div>`;}
+function settingsView(){return `<h2>${t('settings')}</h2><form class="card" id="schoolForm"><h3>${t('school')}</h3><label>${t('school')}<input name="school_name" value="${safe(setting('school_name'))}" required></label><label>${t('emis')}<input name="emis" value="${safe(setting('emis'))}" required></label><label>${t('title')}<input name="principal_title" value="${safe(setting('principal_title'))}" required></label><label>${t('cutoff')}<input type="time" name="teacher_cutoff" value="${safe(setting('teacher_cutoff'))}" required></label><label>${t('threshold')} (%)<input type="number" min="0" max="100" name="low_attendance_threshold" value="${safe(setting('low_attendance_threshold'))}"></label><label>${t('weekend')} (0=Sun, 6=Sat)<input name="weekend_days" value="${safe((setting('weekend_days')||[0]).join(','))}"></label><label>${t('aggregation')}<select name="summary_aggregation"><option value="average" ${setting('summary_aggregation')==='average'?'selected':''}>${t('average')}</option><option value="total" ${setting('summary_aggregation')==='total'?'selected':''}>${t('sum')}</option></select></label><label>Summary blocks<select name="summary_block_period"><option value="weekly" ${setting('summary_block_period')==='weekly'?'selected':''}>Four weeks</option><option value="range" ${setting('summary_block_period')==='range'?'selected':''}>Whole month</option></select></label><label>${t('assembly')}<select name="assembly_enabled"><option value="false" ${!setting('assembly_enabled')?'selected':''}>Off</option><option value="true" ${setting('assembly_enabled')?'selected':''}>On</option></select></label><button>${t('save')}</button></form><div class="card"><h3>${t('holiday')}</h3><form id="holidayForm"><label>${t('date')}${inputDate('holidayDate')}</label><label>${t('holiday')}<select name="is_working"><option value="false">Holiday</option><option value="true">Working</option></select></label><label>${t('note')}<input name="note"></label><button>${t('save')}</button></form></div><div class="card"><h3>${t('allClasses')}</h3><p>${t('changeStrength')}: effective-dated; old entries retain their snapshot. 9-B / 9-D require a real strength.</p>${state.classes.map(c=>{const s=state.rows.find(r=>r.id===c.id)?.strength;return `<details><summary>${safe(c.label_ur)} · ${s??t('missingStrength')} · ${safe(nameFor(c))}</summary><form class="strengthForm" data-class="${c.id}"><label>${t('changeStrength')}<input type="number" name="strength" min="0" required></label><label>${t('effective')}${inputDate('effective'+c.id)}</label><button>${t('save')}</button></form><label>${t('assign')}<select class="assignSelect" data-class="${c.id}"><option value="">+ ${t('assign')}</option>${state.profiles.filter(p=>p.role==='teacher').map(p=>`<option value="${p.id}" ${state.assignments.some(a=>a.class_id===c.id&&a.profile_id===p.id)?'disabled':''}>${safe(p.full_name)}</option>`).join('')}</select></label><div>${state.assignments.filter(a=>a.class_id===c.id).map(a=>`<span class="badge">${safe(state.profiles.find(p=>p.id===a.profile_id)?.full_name||'')} <button type="button" class="danger" data-remove-assignment="${c.id}:${a.profile_id}">×</button></span>`).join('')}</div><small>One class can have multiple incharges.</small></details>`}).join('')}</div><div class="card"><h3>${t('users')}</h3><button type="button" class="secondary" data-action="changeOwnPassword">Change my password</button><form id="createUser"><label>${t('username')}<input name="username" required></label><label>${t('name')}<input name="full_name" required></label><label>${t('designation')}<input name="designation"></label><label>${t('phone')}<input name="phone" inputmode="tel"></label><label>${t('role')}<select name="role"><option value="teacher">Teacher</option><option value="principal">Principal</option></select></label><label>${t('pin')} (6+)<input name="password" type="password" minlength="6" required></label><button>${t('newUser')}</button></form><hr>${state.profiles.map(p=>`<div class="space"><span>${safe(p.full_name)} · ${safe(p.username)}</span><button class="secondary" data-reset="${p.id}">${t('resetPin')}</button></div>`).join('')}</div>`;}
+function openEntry(id){const r=state.rows.find(x=>x.id===Number(id));if(!r||r.strength===null)return;const principal=isPrincipal(state.profile);const dialog=document.querySelector('#entryDialog');dialog.innerHTML=`<h2>${safe(r.label_ur)} · ${displayDate(state.date)}</h2><p>${t('strength')}: <b>${r.strength}</b> · ${safe(r.incharge_name)}</p>${r.entry?.locked_by_principal?`<p class="warn">${t('locked')}</p>`:''}<form id="entryForm" data-class="${r.id}"><label class="row"><input type="checkbox" name="absentMode"> ${t('mode')}</label><label id="countLabel">${t('present')}</label><input id="count" name="count" type="number" inputmode="numeric" min="0" max="${r.strength}" required value="${r.entry?.present??''}" autofocus><p id="calculated" class="success"></p>${setting('assembly_enabled')?`<label>${t('assembly')}<input type="number" name="assembly_present" inputmode="numeric" min="0" max="${r.strength}" value="${r.entry?.assembly_present??''}"></label>`:''}${principal&&r.entry?.locked_by_principal?`<button type="button" class="secondary" data-unlock="${r.id}">Unlock for teacher</button>`:''}${principal?`<label>${t('note')}<textarea name="note">${safe(r.entry?.note||'')}</textarea></label>`:''}<div class="actions"><button type="submit">${t('submit')}</button><button type="button" class="secondary" data-action="close">${t('cancel')}</button></div></form>${principal&&r.entry?.source==='teacher'?`<div class="actions"><button type="button" data-verify="verified" data-class="${r.id}">${t('verified')}</button><button type="button" class="danger" data-verify="corrected" data-class="${r.id}">${t('corrected')}</button></div>${r.entry.verification==='corrected'?`<p class="warn">${t('present')}: ${r.entry.teacher_reported_present} → ${r.entry.present}</p>`:''}`:''}`;dialog.showModal();dialog.querySelector('#count').focus();updateCalc();}
+function updateCalc(){const form=document.querySelector('#entryForm');if(!form)return;const r=state.rows.find(x=>x.id===Number(form.dataset.class)),raw=form.elements.count.value,mode=form.elements.absentMode.checked;document.querySelector('#countLabel').textContent=t(mode?'absent':'present');if(raw===''){document.querySelector('#calculated').textContent='';return;}const count=Number(raw),present=mode?r.strength-count:count;document.querySelector('#calculated').innerHTML=`${t('present')}: ${present} · ${t('absent')}: ${r.strength-present} · ${t('percent')}: ${pct(present,r.strength)}%${pct(present,r.strength)<Number(setting('low_attendance_threshold')??50)?`<br><b>⚠ ${t('threshold')}</b>`:''}`;}
+async function flush(){if(!db||!state.profile||!navigator.onLine)return;try{const errors=await syncQueue(db,state.profile.id);await updatePending();if(errors.length)notice(`Sync failed: ${errors.join('; ')}`);else if(state.pending===0){await loadRows();if(isPrincipal(state.profile))await loadDashboard();render();}}catch(e){err(e);}}
+window.addEventListener('online',flush);
+app.addEventListener('click',async e=>{const btn=e.target.closest('button');if(!btn)return;try{
+ if(btn.dataset.action==='language'){setLanguage(lang==='ur'?'en':'ur');render();}
+ if(btn.dataset.action==='logout'){const id=state.profile.id;check(await db.auth.signOut());for(const k of Object.keys(localStorage))if(k.startsWith(`school:${id}:`))localStorage.removeItem(k);state.profile=null;state.view='home';render();}
+ if(btn.dataset.view){state.view=btn.dataset.view;if(['summary','discrepancies'].includes(state.view))await loadReport();render();}
+ if(btn.dataset.entry)openEntry(btn.dataset.entry);
+ if(btn.dataset.action==='close')document.querySelector('#entryDialog').close();
+ if(btn.dataset.action==='print'){if(state.pending&&!confirm(t('exportWarning')))return;printRegister({rows:state.rows,date:state.date,settings:state.settings,finalization:{...state.finalization,finalizer:state.profiles.find(p=>p.id===state.finalization?.finalized_by)}});}
+ if(btn.dataset.action==='fullPrint')printFullReport(state.fullReport);
+ if(btn.dataset.action==='fullExcel')await exportFullReport(state.fullReport);
+ if(btn.dataset.action==='lowest'){state.sortLowest=!state.sortLowest;render();}
+ if(btn.dataset.action==='summaryPrint')printDocument(`${setting('school_name')} — ${t('summary')}`,`${state.month} · EMIS ${setting('emis')} · ${state.report.missing.length} missing class-days`,summaryTable(state.report.groups,state.report.blocks),setting('principal_title'));
+ if(btn.dataset.action==='summaryExcel')await exportSummary(state.report.groups,state.report.blocks,state.month);
+ if(btn.dataset.action==='discrepancyPrint')printDocument(`${setting('school_name')} — ${t('discrepancies')}`,state.month,discrepancyTable(state.report.gaps),setting('principal_title'));
+ if(btn.dataset.action==='discrepancyExcel')await exportDiscrepancies(state.report.gaps,state.month);
+ if(btn.dataset.action==='excel'){if(navigator.onLine)await loadRows();if(state.pending&&!confirm(t('exportWarning')))return;await downloadExcel(state.rows,state.date,state.settings);}
+ if(btn.dataset.action==='finalize'){const closing=!state.finalization?.finalized_at;if(!confirm(closing?'Finalize this day? Teacher entries will close.':'Reopen this day? This creates a revision.'))return;check(await db.rpc('set_day_finalization',{target_date:state.date,finalize:closing}));await loadRows();render();}
+ if(btn.dataset.action==='changeOwnPassword'){const password=prompt('Choose a new password (at least 12 characters)');if(password===null)return;if(password.length<12)throw Error('Use at least 12 characters');const again=prompt('Confirm new password');if(again!==password)throw Error('Passwords do not match');check(await db.auth.updateUser({password}));notice('Password changed. Keep your new password private.','success');}
+ if(btn.dataset.action==='backup'){
+  const names=['daily_attendance','attendance_audit','class_strength','classes','profiles','class_incharges','settings','day_finalization','school_days','scoring_rules','teacher_points'];
+  const pages=await Promise.all(names.map(fetchAll));
+  await downloadBackup(Object.fromEntries(pages.map((r,i)=>[['Attendance','Audit','Strength','Classes','Users','Assignments','Settings','Finalization','School days','Scoring rules','Teacher points'][i],r])));
+ }
+ if(btn.dataset.verify){const cid=Number(btn.dataset.class),entry=state.rows.find(r=>r.id===cid)?.entry;if(!entry)return;let counted_present=null,counted_assembly=null,reason=null;if(btn.dataset.verify==='corrected'){const count=prompt(`${t('counted')} (0–${entry.strength_snapshot})`);if(count===null)return;if(!/^\d+$/.test(count))throw Error('Enter a whole number');counted_present=Number(count);if(setting('assembly_enabled')&&entry.assembly_present!==null){const a=prompt(t('assembly'),String(entry.assembly_present));if(a===null)return;if(!/^\d+$/.test(a))throw Error('Enter a whole number');counted_assembly=Number(a);}reason=prompt(t('note'))||null;}else if(!confirm(t('verified')+'?'))return;check(await db.rpc('verify_attendance',{cid,target_date:state.date,decision:btn.dataset.verify,counted_present,counted_assembly,reason}));document.querySelector('#entryDialog').close();await loadRows();render();}
+ if(btn.dataset.unlock){if(!confirm('Allow the teacher to edit this attendance today?'))return;check(await db.rpc('unlock_attendance',{cid:Number(btn.dataset.unlock),target_date:state.date}));document.querySelector('#entryDialog').close();await loadRows();render();}
+ if(btn.dataset.removeAssignment){const [class_id,profile_id]=btn.dataset.removeAssignment.split(':');check(await db.from('class_incharges').delete().eq('class_id',Number(class_id)).eq('profile_id',profile_id));await refresh();render();}
+ if(btn.dataset.reset){const password=prompt('New password (at least 6 characters)');if(password===null)return;const {data:result,error}=await db.functions.invoke('manage-user',{body:{action:'reset',id:btn.dataset.reset,password}});if(error)throw error;if(result?.error)throw Error(result.error);notice('Password updated','success');}
+ }catch(ex){err(ex);}});
+app.addEventListener('input',e=>{if(e.target.closest('#entryForm'))updateCalc();});
+app.addEventListener('change',async e=>{try{
+ if(e.target.id==='datePicker'){state.date=e.target.value;await loadRows();render();}
+ if(e.target.id==='monthPicker'){state.month=e.target.value;await loadReport();render();}
+ if(e.target.classList.contains('assignSelect')){
+  const class_id=Number(e.target.dataset.class),profile_id=e.target.value;
+  // Selecting a new incharge adds it. Empty selection clears all assignments for this class.
+  if(profile_id)check(await db.from('class_incharges').upsert({class_id,profile_id}));
+  else return;
+  await refresh();render();
+ }
+ }catch(ex){err(ex);}});
+app.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;try{
+ if(f.id==='loginForm'){const form=new FormData(f);const email=loginEmail(form.get('username'));check(await db.auth.signInWithPassword({email,password:form.get('password')}));await load();return;}
+ if(f.id==='entryForm'){
+  const r=state.rows.find(x=>x.id===Number(f.dataset.class)),raw=f.elements.count.value;
+  if(raw===''||!Number.isInteger(Number(raw)))throw Error('Enter a whole number');
+  const value=Number(raw),present=f.elements.absentMode.checked?r.strength-value:value;
+  if(present<0||present>r.strength)throw Error(`${t('present')} must be 0–${r.strength}`);
+  if(pct(present,r.strength)<Number(setting('low_attendance_threshold')??50)&&!confirm(t('threshold')))return;
+  const assembly=f.elements.assembly_present?.value;
+  const payload={actor_id:state.profile.id,class_id:r.id,date:state.date,present,assembly_present:assembly===''||assembly===undefined?null:Number(assembly),note:f.elements.note?.value||null};
+  await queueEntry(payload);document.querySelector('#entryDialog').close();await updatePending();
+  // Show local intent pending; server result replaces it once synced.
+  render();
+  if(navigator.onLine)await flush();else notice(t('pendingNote'),'success');return;
+ }
+ if(f.id==='schoolForm'){const data=new FormData(f);for(const [k,v] of data){const val=k==='low_attendance_threshold'?Number(v):k==='weekend_days'?v.split(',').map(x=>Number(x.trim())).filter(n=>Number.isInteger(n)&&n>=0&&n<=6):k==='assembly_enabled'?v==='true':v;check(await db.from('settings').upsert({key:k,value:val}));}await refresh();render();return;}
+ if(f.id==='fullReportForm'){const period=new FormData(f).get('period'),reference=f.querySelector('#reportStart').value;let start=reference,end=reference;if(period==='month'){[start,end]=monthRange(reference.slice(0,7));end=end>karachiDate()?karachiDate():end;}else if(period==='week'){const day=new Date(`${reference}T00:00:00Z`),offset=(day.getUTCDay()+6)%7;day.setUTCDate(day.getUTCDate()-offset);start=day.toISOString().slice(0,10);day.setUTCDate(day.getUTCDate()+6);end=day.toISOString().slice(0,10);end=end>karachiDate()?karachiDate():end;}else if(period==='custom')end=f.querySelector('#reportEnd').value;await loadFullReport(start,end);render();return;}
+ if(f.id==='holidayForm'){const data=new FormData(f);check(await db.from('school_days').upsert({date:f.querySelector('input[type=date]').value,is_working:data.get('is_working')==='true',note:data.get('note')||null}));await loadRows();render();return;}
+ if(f.classList.contains('strengthForm')){const data=new FormData(f);check(await db.from('class_strength').insert({class_id:Number(f.dataset.class),strength:Number(data.get('strength')),effective_from:f.querySelector('input[type=date]').value}));await refresh();render();return;}
+ if(f.id==='createUser'){const data=Object.fromEntries(new FormData(f));const {data:result,error}=await db.functions.invoke('manage-user',{body:{action:'create',...data}});if(error)throw error;if(result?.error)throw Error(result.error);await refresh();render();return;}
+ }catch(ex){err(ex);}});
+load();
+if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(console.warn));

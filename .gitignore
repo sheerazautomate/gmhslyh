@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.local/
+.env
+.env.*
+!.env.example
+
+OPEN-PRINCIPAL-LOGIN.txt
+PRINCIPAL-LOGIN.txt
