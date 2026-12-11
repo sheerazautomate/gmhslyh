@@ -20,7 +20,7 @@ Mobile-first Urdu/English PWA for **گورنمنٹ ماڈل ہائیرسیکنڈ
    select id,'principal','Principal','Principal','principal'
    from auth.users where email='principal@users.example.com';
    ```
-   Confirm that exactly one profile was inserted. The connected project now has a confirmed `principal` Auth account and matching profile. A temporary password was sent as an attachment to the owner's connected Gmail inbox because the sandbox file viewer failed. It is not in Git or chat. Sign in and change it immediately in Settings → Change my password. Never put a service-role key into `.env` or frontend code.
+   Confirm that exactly one profile was inserted. The connected project has a confirmed `principal` Auth account and matching profile, now created by Supabase Auth Admin API. Sign in and change the initial password immediately in Settings → Change my password. The one-time repair endpoint and its stored hash were removed after the first successful login. Never put a service-role key into `.env` or frontend code.
 3. Install the [Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started) and deploy the account-management function:
    ```sh
    supabase login
