@@ -72,6 +72,7 @@ async function loadRows(){
 }
 function shell(content){const principal=isPrincipal(state.profile);return `<header class="appbar"><h1>${safe(setting('school_name')||'روزنامچہ حاضری')}</h1><button data-action="language">${lang==='ur'?'English':'اردو'}</button></header><nav><button data-view="home">${principal?t('dashboard'):t('myClasses')}</button>${principal?`<button data-view="register">${t('register')}</button><button data-view="summary">${t('summary')}</button><button data-view="fullReport">Full report</button><button data-view="discrepancies">${t('discrepancies')}</button><button data-view="settings">${t('settings')}</button>`:''}<button class="secondary" data-action="logout">${t('logout')}</button></nav><main>${state.error?`<div class="error" role="alert">${safe(state.error)}</div>`:''}${content}</main><div class="status" id="status" role="status">${statusText()}</div><dialog id="entryDialog"></dialog>`;}
 function render(){
+ app.dataset.ready='true';
  if(!db){app.innerHTML=`<main class="login card"><h2>روزنامچہ حاضری</h2><p>Configure Supabase to start. Copy <code>.env.example</code> to <code>.env</code> and enter the project URL and public anon key. See README.md.</p></main>`;return;}
  if(!state.ready){app.innerHTML='<main>Loading…</main>';return;}
  if(!state.profile){app.innerHTML=`<header class="appbar"><h1>روزنامچہ حاضری</h1><button data-action="language">${lang==='ur'?'English':'اردو'}</button></header><main class="login card"><h2>${t('login')}</h2>${state.error?`<div class="error">${safe(state.error)}</div>`:''}<form id="loginForm"><label>${t('username')}<input name="username" autocomplete="username" required></label><label>${t('pin')}<input name="password" type="password" autocomplete="current-password" required></label><div class="actions"><button>${t('login')}</button></div></form></main>`;return;}
@@ -191,5 +192,5 @@ app.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;try{
  if(f.classList.contains('strengthForm')){const data=new FormData(f);check(await db.from('class_strength').insert({class_id:Number(f.dataset.class),strength:Number(data.get('strength')),effective_from:f.querySelector('input[type=date]').value}));await refresh();render();return;}
  if(f.id==='createUser'){const data=Object.fromEntries(new FormData(f));const {data:result,error}=await db.functions.invoke('manage-user',{body:{action:'create',...data}});if(error)throw error;if(result?.error)throw Error(result.error);await refresh();render();return;}
  }catch(ex){err(ex);}});
-load();
+load().catch(e=>{state.ready=true;state.error=e?.message||String(e);render();});
 if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(console.warn));
