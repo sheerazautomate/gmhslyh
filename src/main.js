@@ -75,7 +75,7 @@ function render(){
  app.dataset.ready='true';
  if(!db){app.innerHTML=`<main class="login card"><h2>روزنامچہ حاضری</h2><p>Configure Supabase to start. Copy <code>.env.example</code> to <code>.env</code> and enter the project URL and public anon key. See README.md.</p></main>`;return;}
  if(!state.ready){app.innerHTML='<main>Loading…</main>';return;}
- if(!state.profile){app.innerHTML=`<header class="appbar"><h1>روزنامچہ حاضری</h1><button data-action="language">${lang==='ur'?'English':'اردو'}</button></header><main class="login card"><h2>${t('login')}</h2>${state.error?`<div class="error">${safe(state.error)}</div>`:''}<form id="loginForm" autocomplete="off"><p class="warn">Principal account: use the <b>Principal sign in</b> button. It ignores a browser-saved username such as “admin”. If the password box autofills, clear it and paste the password from your Gmail attachment last.</p><label>${t('username')}<input name="username" value="principal" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><label>${t('pin')}<input name="password" type="password" autocomplete="new-password" data-lpignore="true" required></label><div class="actions"><button type="submit" name="login_role" value="principal">Principal sign in</button><button type="submit" name="login_role" value="teacher" class="secondary">Teacher sign in</button></div></form></main>`;return;}
+ if(!state.profile){app.innerHTML=`<header class="appbar"><h1>روزنامچہ حاضری</h1><button data-action="language">${lang==='ur'?'English':'اردو'}</button></header><main class="login card"><h2>${t('login')}</h2>${state.error?`<div class="error">${safe(state.error)}</div>`:''}<form id="loginForm" autocomplete="off"><p class="warn">Principal account: use the <b>Principal sign in</b> button. It ignores a browser-saved username such as “admin”. If the password box autofills an old password, clear it and enter your current password last.</p><label>${t('username')}<input name="username" value="principal" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><label>${t('pin')}<input name="password" type="password" autocomplete="new-password" data-lpignore="true" required></label><div class="actions"><button type="submit" name="login_role" value="principal">Principal sign in</button><button type="submit" name="login_role" value="teacher" class="secondary">Teacher sign in</button></div></form></main>`;return;}
  app.innerHTML=shell(state.view==='settings'&&isPrincipal(state.profile)?settingsView():state.view==='register'&&isPrincipal(state.profile)?registerView():state.view==='summary'&&isPrincipal(state.profile)?summaryView():state.view==='fullReport'&&isPrincipal(state.profile)?fullReportView():state.view==='discrepancies'&&isPrincipal(state.profile)?discrepancyView():homeView());
 }
 function dateBar(){return `<div class="row"><label>${t('date')}${inputDate('datePicker')}</label><span class="badge">${displayDate(state.date)}</span></div>`;}
@@ -175,15 +175,8 @@ app.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;try{
  if(f.id==='loginForm'){
   const form=new FormData(f),username=e.submitter?.value==='principal'?'principal':String(form.get('username')).trim().toLowerCase();
   const email=loginEmail(username),password=String(form.get('password'));
-  let signed=await db.auth.signInWithPassword({email,password});
-  // One-time recovery for a legacy principal account seeded directly in auth.users.
-  // The repair endpoint checks a bcrypt hash before using the Supabase Admin API.
-  if(signed.error && username==='principal' && /invalid login credentials/i.test(signed.error.message)){
-    const repaired=await db.functions.invoke('repair-principal',{body:{username,password}});
-    if(repaired.data?.ok && !repaired.error)signed=await db.auth.signInWithPassword({email,password});
-    else if(repaired.error && (repaired.error.name!=='FunctionsHttpError'||repaired.error.context?.status>=500))throw Error('Account repair service failed. Please tell the administrator.');
-  }
-  check(signed);await load();return;
+  check(await db.auth.signInWithPassword({email,password}));
+  await load();return;
  }
  if(f.id==='entryForm'){
   const r=state.rows.find(x=>x.id===Number(f.dataset.class)),raw=f.elements.count.value;
