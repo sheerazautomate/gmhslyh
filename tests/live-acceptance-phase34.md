@@ -28,3 +28,4 @@
 - [ ] Two extra duties on the same day create two separate audited one-point events; retrying the same event UUID creates no duplicate. Result file can switch to per-update mode.
 - [ ] Principal can edit Remarks, review pending items and export the selected teacher's sheet to landscape PDF and XLSX. Teacher cannot edit the read-only sheet or another teacher's entries.
 - [ ] With ranking disabled, a teacher cannot call points_leaderboard; with it enabled, aggregates display but no other teacher's raw entries are exposed.
+- [ ] Scout-uniform score is available each working day (principal-confirmed frequency); 0–5 eligible students score 0, 2, 4, 6, 8, 10; principal can adjust rules without overriding prior audited results.
