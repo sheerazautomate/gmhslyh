@@ -20,7 +20,7 @@ Mobile-first Urdu/English PWA for **گورنمنٹ ماڈل ہائیرسیکنڈ
 
 ## Set up Supabase
 
-1. On a **new** Supabase project, run `supabase/migrations/001_phase1.sql`, `002_phase2.sql`, then `003_function_privileges.sql`, `004_points.sql`, `005_rosters_photos.sql`, `006_principal_visits.sql`, `007_evidence_upload_guard.sql`, `008_configurable_scoring.sql`, and `009_approved_maxima_placeholders.sql` in order. **The connected project `wiokcymxqnopewuyyfhu` already has all nine migrations applied and public signup disabled** (checked 11 Dec 2026); do not run them again there. Its local preview uses a gitignored `.env` with the public publishable key only.
+1. On a **new** Supabase project, run `supabase/migrations/001_phase1.sql`, `002_phase2.sql`, then `003_function_privileges.sql`, `004_points.sql`, `005_rosters_photos.sql`, `006_principal_visits.sql`, `007_evidence_upload_guard.sql`, `008_configurable_scoring.sql`, `009_approved_maxima_placeholders.sql`, and `010_scoring_rule_guard.sql` in order. **The connected project `wiokcymxqnopewuyyfhu` already has all ten migrations applied and public signup disabled** (checked 11 Dec 2026); do not run them again there. Its local preview uses a gitignored `.env` with the public publishable key only.
 2. For a **different new project**, in **Authentication → Users**, use **Add user** to create the first principal with an internal email `principal@users.example.com` and a strong password. Mark it email-confirmed. This email is only an internal login identifier; no actual email needs to be sent or collected. In SQL Editor, create its profile:
    ```sql
    insert into public.profiles(id,username,full_name,designation,role)
