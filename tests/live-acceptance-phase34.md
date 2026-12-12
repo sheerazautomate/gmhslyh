@@ -29,3 +29,12 @@
 - [ ] Principal can edit Remarks, review pending items and export the selected teacher's sheet to landscape PDF and XLSX. Teacher cannot edit the read-only sheet or another teacher's entries.
 - [ ] With ranking disabled, a teacher cannot call points_leaderboard; with it enabled, aggregates display but no other teacher's raw entries are exposed.
 - [ ] Scout-uniform score is available each working day (principal-confirmed frequency); 0–5 eligible students score 0, 2, 4, 6, 8, 10; principal can adjust rules without overriding prior audited results.
+
+## Daily visit override (migration 020; not yet live role-tested)
+
+- [ ] Teacher and principal can each record every nonautomatic criterion for each working day. Extra duties remain separate per-duty events on that day. Student attendance is still derived from the class register.
+- [ ] Principal visit lock for a subject teacher without a class blocks that teacher's points; assigned-class visit lock blocks attendance and points. Teacher same-day pending edits work until locked.
+- [ ] Principal records first → teacher cannot edit; teacher records first → principal can correct with old value, actor and timestamp visible in points/attendance audit. Principal correction of student attendance retains the teacher-reported count as automatic attendance-points basis.
+- [ ] Principal-observed extra duty can be approved or rejected after a teacher submission; both versions are auditable.
+- [ ] Month sheet, leaderboard and full report agree on approved daily totals; no implicit monthly cap. A finalized date rejects visit edits until reopened.
+- [ ] Daily zero-leave entries score 2 **per day** as explicitly selected; compare with the former monthly policy before actual school use.

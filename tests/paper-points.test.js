@@ -19,3 +19,14 @@ test('weekly and monthly entries display once, on their first working day',()=>{
  assert.deepEqual(sheet.rows[1].cells.map(x=>x?.points),[1,undefined]);
  assert.equal(sheet.total,3);
 });
+test('daily observations occupy separate dates and add into teacher monthly total',()=>{
+ const rules=[{criterion_key:'leave',frequency:'daily',active:true},{criterion_key:'monthly_donation',frequency:'daily',active:true}];
+ const points=[
+  {profile_id:'t',date:'2026-12-07',criterion_key:'leave',points:2,status:'approved'},
+  {profile_id:'t',date:'2026-12-08',criterion_key:'leave',points:1,status:'approved'},
+  {profile_id:'t',date:'2026-12-07',criterion_key:'monthly_donation',points:5,status:'approved'},
+  {profile_id:'t',date:'2026-12-08',criterion_key:'monthly_donation',points:10,status:'pending'}
+ ];
+ const sheet=buildPaperSheet({teacher:'t',month:'2026-12',days:['2026-12-07','2026-12-08'],rules,points,assignments:[],entries:[]});
+ assert.deepEqual(sheet.rows.map(r=>r.dayTotal),[7,1]);assert.equal(sheet.total,8);
+});
