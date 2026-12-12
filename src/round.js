@@ -57,7 +57,9 @@ export function roundView(context){
  if(ui.cls||ui.teacher)return head+visit();
  const assigned=new Set(s.assignments.map(a=>a.profile_id));
  const item=(attr,title,sub,done)=>`<button type="button" class="stop" ${attr}><b>${safe(title)}</b><span>${safe(sub)}</span><i>${done?'✓':''}</i></button>`;
+ const missing=unlinked().length;
  return `${head}<h2>${L('Round','راؤنڈ')}</h2>${ctx.dateBar()}
+ ${missing?`<button type="button" class="big" data-r="import">${L(`Set up incharges from your class list (${missing} classes)`,`کلاس فہرست سے انچارج مقرر کریں (${missing})`)}</button>`:''}
  ${s.rows.map(c=>{const list=inClass(c.id);return item(`data-r="class" data-id="${c.id}"`,lang==='ur'?c.label_ur:c.label_en,list.map(x=>x.full_name).join('، ')||'—',list.length&&list.every(x=>visited(x.id)));}).join('')}
  <details><summary>${L('Teachers without a class','بغیر کلاس اساتذہ')}</summary>${teachers().filter(x=>!assigned.has(x.id)).map(x=>item(`data-r="person" data-id="${x.id}"`,x.full_name,x.designation||'',visited(x.id))).join('')}
  <form id="quickTeacher" class="card"><label>${L('Add teacher by name','نام سے استاد شامل کریں')}<input name="full_name" required></label><button>${L('Add teacher','شامل کریں')}</button></form></details>`;
@@ -93,6 +95,21 @@ export async function syncRound(context){
   const box=outbox();if(JSON.stringify(box[key])===JSON.stringify(x)){delete box[key];write(boxKey(),box);}
  }
 }
+const unlinked=()=>(ctx.state.classes||[]).filter(c=>c.active!==false&&c.seed_incharge_name?.trim()&&!ctx.state.assignments.some(a=>a.class_id===c.id));
+const newAccount=async(full_name)=>{const id=crypto.randomUUID().replace(/-/g,'');
+ await functionResult(await ctx.db.functions.invoke('manage-user',{body:{action:'create',role:'teacher',full_name,username:`t_${id.slice(0,12)}`,password:crypto.randomUUID()}}));return `t_${id.slice(0,12)}`;};
+// Turns the names already stored on each class into teacher records and assigns them. Safe to run again.
+async function importIncharges(){
+ const {db}=ctx,same=n=>n.trim().replace(/\s+/g,' ').toLowerCase();
+ const list=async()=>{const {data,error}=await db.from('profiles').select('id,full_name,username').eq('role','teacher');if(error)throw error;return data;};
+ let known=await list();
+ for(const c of unlinked()){
+  const name=c.seed_incharge_name.trim();let t=known.find(x=>same(x.full_name)===same(name));
+  if(!t){const username=await newAccount(name);known=await list();t=known.find(x=>x.username===username);}
+  if(!t)throw Error(`Could not create ${name}`);
+  const {error}=await db.from('class_incharges').upsert({class_id:c.id,profile_id:t.id},{onConflict:'class_id,profile_id',ignoreDuplicates:true});if(error)throw error;
+ }
+}
 function open(cls,teacher){ui.cls=cls;ui.teacher=teacher??inClass(cls)[0]?.id??null;ui.draft={};ui.msg='';scrollTo(0,0);}
 export function initRound(context){
  ctx=context;const {state:s,render}=ctx;
@@ -101,6 +118,7 @@ export function initRound(context){
   const b=e.target.closest('button[data-r]');if(!b)return;const {r,id,k,v}=b.dataset;
   try{
    if(r==='pick'){ui.draft[k]=v;b.parentElement.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===b));return;}
+   if(r==='import'){b.disabled=true;b.textContent=L('Setting up, please wait…','انتظار کریں…');try{await importIncharges();}finally{await ctx.reload(true);}}
    if(r==='class')open(Number(id));
    if(r==='person')open(null,id);
    if(r==='teacher'){ui.teacher=id;ui.draft={};}
@@ -125,8 +143,7 @@ export function initRound(context){
  document.addEventListener('submit',async e=>{
   if(e.target.id!=='quickTeacher')return;e.preventDefault();
   try{
-   const id=crypto.randomUUID().replace(/-/g,'');
-   await functionResult(await ctx.db.functions.invoke('manage-user',{body:{action:'create',role:'teacher',full_name:new FormData(e.target).get('full_name'),username:`t_${id.slice(0,12)}`,password:crypto.randomUUID()}}));
+   await newAccount(new FormData(e.target).get('full_name'));
    await ctx.reload(true);
   }catch(error){ui.msg=error.message;}
   render();
