@@ -48,7 +48,8 @@ function visit(){
  <details><summary>${L('Office record items','دفتری ریکارڈ')}</summary>${office.map(r=>field(t.id,r)).join('')}</details>
  <label>${L('Remark','ریمارکس')}<input id="roundNote"></label>
  <button type="button" class="big" data-r="save">${L('Save and next','محفوظ کر کے اگلا')}</button></section>`
- :`<p class="warn">${L('No teacher is assigned to this class. Assign an incharge in Settings.','اس کلاس کا انچارج مقرر نہیں۔')}</p>`}`;
+ :''}${ui.cls&&!list.length?`<p class="warn">${L('This class has no incharge. Choose the teacher to score.','اس کلاس کا انچارج مقرر نہیں۔ استاد منتخب کریں۔')}</p><div class="opts">${teachers().map(x=>`<button type="button" data-r="teacher" data-id="${x.id}" aria-pressed="${x.id===ui.teacher}">${safe(x.full_name)}</button>`).join('')}</div>
+ ${teachers().length?'':`<form id="quickTeacher" class="card"><label>${L('Add teacher by name','نام سے استاد شامل کریں')}<input name="full_name" required></label><button>${L('Add teacher','شامل کریں')}</button></form>`}`:''}`;
 }
 export function roundView(context){
  ctx=context;const s=ctx.state,waiting=Object.keys(outbox()).length;
