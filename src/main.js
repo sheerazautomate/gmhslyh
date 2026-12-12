@@ -5,13 +5,14 @@ import {queueEntry,queued,syncQueue} from './offline.js';
 import {printRegister,downloadExcel,downloadBackup} from './print.js';
 import {isoDays,monthRange,blocksForMonth,summarize,discrepancies} from './summary.js';
 import {printDocument,summaryTable,exportSummary,discrepancyTable,exportDiscrepancies} from './report-export.js';
+import {scoreDate,scoreForPeriod} from './points.js';
 import {buildFullData,printFullReport,exportFullReport} from './full-report.js';
 import './style.css';
 
 const app=document.querySelector('#app');
 const url=import.meta.env.VITE_SUPABASE_URL, key=import.meta.env.VITE_SUPABASE_ANON_KEY;
 const db=url&&key?createClient(url,key):null;
-const state={profile:null,view:'home',date:karachiDate(),rows:[],classes:[],profiles:[],assignments:[],settings:{},finalization:null,pending:0,error:'',busy:false,ready:false,noticeEntries:[],month:karachiDate().slice(0,7),report:null,schoolDay:null,fullReport:null,fullRange:null,dashboard:null};
+const state={profile:null,view:'home',date:karachiDate(),rows:[],classes:[],profiles:[],assignments:[],settings:{},finalization:null,pending:0,error:'',busy:false,ready:false,noticeEntries:[],month:karachiDate().slice(0,7),report:null,schoolDay:null,fullReport:null,fullRange:null,dashboard:null,scoringRules:[],points:[],pointDate:karachiDate(),rosterClass:null,roster:[],evidence:[],visits:[]};
 const setting = k => state.settings[k];
 const cacheKey = (suffix) => `school:${state.profile?.id}:${suffix}`;
 function saveCache(suffix,value){try{localStorage.setItem(cacheKey(suffix),JSON.stringify(value));}catch{}}
@@ -46,41 +47,77 @@ async function refresh(){
  ]);
  state.classes=check(classes);state.assignments=check(assignments);state.settings=Object.fromEntries(check(settings).map(s=>[s.key,s.value]));state.profiles=check(profiles);
  await loadRows();
+ await loadPoints();
  if(principal)await loadDashboard();
  if(!principal){const cutoff=karachiDate(new Date(Date.now()-30*86400000));state.noticeEntries=check(await db.from('daily_attendance').select('class_id,date,present,teacher_reported_present,source,verification').gte('date',cutoff).or('locked_by_principal.eq.true,verification.eq.corrected').order('date',{ascending:false}).limit(20));}
  saveCache('base',{classes:state.classes,assignments:state.assignments,settings:state.settings,profiles:state.profiles,noticeEntries:state.noticeEntries});await updatePending();
 }
 async function loadRows(){
  if(!state.profile)return;
- if(!navigator.onLine){const saved=readCache(`rows:${state.date}`);if(saved){state.rows=saved;return;}}
+ if(!navigator.onLine){const saved=readCache(`rows:${state.date}`);if(saved){state.rows=saved;state.visits=readCache(`visits:${state.date}`)||[];return;}}
  const principal=isPrincipal(state.profile);
  const myIds=state.assignments.filter(a=>a.profile_id===state.profile.id).map(a=>a.class_id);
  const cs=state.classes.filter(c=>principal||myIds.includes(c.id));
- const [strengths,entries,final,schoolDay]=await Promise.all([
+ const [strengths,entries,final,schoolDay,visits]=await Promise.all([
   db.from('class_strength').select('*').lte('effective_from',state.date),
   db.from('daily_attendance').select('*').eq('date',state.date),
   principal?db.from('day_finalization').select('*').eq('date',state.date).maybeSingle():Promise.resolve({data:null,error:null}),
-  db.from('school_days').select('*').eq('date',state.date).maybeSingle()
+  db.from('school_days').select('*').eq('date',state.date).maybeSingle(),
+  db.from('class_visits').select('*').eq('date',state.date)
  ]);
- const ss=check(strengths),es=check(entries);state.finalization=check(final);state.schoolDay=check(schoolDay);
+ const ss=check(strengths),es=check(entries);state.finalization=check(final);state.schoolDay=check(schoolDay);state.visits=check(visits);
  state.rows=cs.map(c=>{
   const entry=es.find(e=>e.class_id===c.id)||null;
   const historical=ss.filter(s=>s.class_id===c.id).sort((a,b)=>b.effective_from.localeCompare(a.effective_from))[0];
   return {...c,strength:entry?.strength_snapshot??historical?.strength??null,entry,incharge_name:nameFor(c)};
  });
- saveCache(`rows:${state.date}`,state.rows);
+ saveCache(`rows:${state.date}`,state.rows);saveCache(`visits:${state.date}`,state.visits);
 }
-function shell(content){const principal=isPrincipal(state.profile);return `<header class="appbar"><h1>${safe(setting('school_name')||'روزنامچہ حاضری')}</h1><button data-action="language">${lang==='ur'?'English':'اردو'}</button></header><nav><button data-view="home">${principal?t('dashboard'):t('myClasses')}</button>${principal?`<button data-view="register">${t('register')}</button><button data-view="summary">${t('summary')}</button><button data-view="fullReport">Full report</button><button data-view="discrepancies">${t('discrepancies')}</button><button data-view="settings">${t('settings')}</button>`:''}<button class="secondary" data-action="logout">${t('logout')}</button></nav><main>${state.error?`<div class="error" role="alert">${safe(state.error)}</div>`:''}${content}</main><div class="status" id="status" role="status">${statusText()}</div><dialog id="entryDialog"></dialog>`;}
+async function loadPoints(){
+ const [rules,points]=await Promise.all([
+  db.from('scoring_rules').select('*').order('criterion_key'),
+  db.from('teacher_points').select('*').gte('date',scoreDate('weekly',scoreDate('monthly',state.pointDate))).lte('date',state.pointDate).order('id')
+ ]);
+ state.scoringRules=check(rules);state.points=check(points);
+}
+function scoringView(){
+ const principal=isPrincipal(state.profile);
+ const teachers=principal?state.profiles.filter(p=>p.role==='teacher'):[state.profile];
+ const active=state.scoringRules.filter(r=>r.active);
+ const finalized=state.pointDate===state.date&&!!state.finalization?.finalized_at;
+ return `<h2>${t('points')}</h2><label>${t('date')}${inputDate('pointDate',state.pointDate)}</label>${finalized?`<p class="warn">${t('reopen')} ${t('date')} ${t('points')}</p>`:''}
+ ${principal?`<div class="actions"><button data-action="pointsPrint">${t('print')}</button><button data-action="pointsExcel">${t('excel')}</button></div><details class="card"><summary>${t('criteria')}</summary><form id="criterionForm"><label>Key<input name="criterion_key" pattern="[a-z0-9_]+" required></label><label>اردو<input name="label_ur" required></label><label>English<input name="label_en" required></label><label>${t('maximum')}<input type="number" name="max_points" min="0.01" step="0.01" required></label><label>${t('frequency')}<select name="frequency"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></label><button>${t('save')}</button></form><p>${t('criteriaHelp')}</p>${state.scoringRules.map(r=>`<p>${safe(r.criterion_key)} — ${safe(lang==='ur'?r.label_ur:r.label_en)} (${safe(r.max_points??'—')}) <button type="button" data-edit-rule="${safe(r.criterion_key)}" class="secondary">Edit</button> <button type="button" data-rule="${safe(r.criterion_key)}" data-enable="${r.active?'false':'true'}" class="secondary">${r.active?'Disable':'Enable'}</button></p>`).join('')}</details>`:''}
+ ${!active.length?`<p class="warn">${t('noCriteria')}</p>`:''}
+ ${teachers.map(p=>{const scores=state.points.filter(x=>x.profile_id===p.id);const total=scores.filter(x=>x.status==='approved').reduce((n,x)=>n+Number(x.points),0);return `<section class="card"><h3>${safe(p.full_name)}</h3><p>${t('approved')}: ${total} · ${t('pending')}: ${scores.filter(x=>x.status==='pending').length}</p><div class="grid">${active.map(rule=>{const existing=scoreForPeriod(scores,p.id,rule,state.pointDate),canEdit=!finalized&&(!existing?(principal||p.id===state.profile.id):!principal&&existing.status==='pending'&&existing.source==='teacher');return `<div class="card"><b>${safe(lang==='ur'?rule.label_ur:rule.label_en)}</b> · ${safe(rule.max_points)}<p>${existing?`${existing.points} · ${t(existing.status)}${existing.source==='principal_blank'?' · '+t('principalEntry'):''}`:t('missing')}</p>${canEdit?`<form class="pointForm" data-profile="${p.id}" data-criterion="${safe(rule.criterion_key)}"><label>${t('points')}<input type="number" name="score" min="0" max="${safe(rule.max_points)}" step="0.01" value="${existing?.points??''}" required></label><label>${t('note')}<input name="details" value="${safe(existing?.note||'')}"></label><button>${t('submit')}</button></form>`:''}${principal&&existing?.status==='pending'&&!finalized?`<div class="actions"><button data-review="${existing.id}" data-decision="approved">${t('approved')}</button><button data-review="${existing.id}" data-decision="rejected" class="danger">${t('rejected')}</button></div>`:''}</div>`}).join('')}</div></section>`}).join('')}`;
+}
+async function loadRoster(){
+ const allowed=state.rows.map(r=>r.id);
+ if(!allowed.includes(Number(state.rosterClass)))state.rosterClass=allowed[0]||null;
+ if(!state.rosterClass){state.roster=[];state.evidence=[];return;}
+ const [roster,evidence]=await Promise.all([
+  db.from('student_roster').select('*').eq('class_id',state.rosterClass).order('roll_number'),
+  db.storage.from('assembly-evidence').list(`${state.rosterClass}/${state.date}`,{limit:100})
+ ]);
+ state.roster=check(roster);
+ // Storage list on the date prefix returns folders for each uploader.
+ state.evidence=check(evidence);
+}
+function rosterView(){
+ const allowed=state.rows;
+ return `<h2>${t('rosterEvidence')}</h2>${dateBar()}<label>${t('allClasses')}<select id="rosterClass">${allowed.map(c=>`<option value="${c.id}" ${c.id===Number(state.rosterClass)?'selected':''}>${safe(lang==='ur'?c.label_ur:c.label_en)}</option>`).join('')}</select></label>${state.rosterClass?`<section class="card"><h3>${t('roster')}</h3><p class="warn">${t('privacyNotice')}</p><form id="rosterForm"><label>${t('rollNumber')}<input name="roll_number" maxlength="40" required></label><label>${t('studentName')}<input name="student_name" maxlength="150" required></label><button>${t('save')}</button></form><div class="tablewrap"><table><thead><tr><th>${t('rollNumber')}</th><th>${t('studentName')}</th><th>${t('status')}</th></tr></thead><tbody>${state.roster.map(r=>`<tr><td>${safe(r.roll_number)}</td><td>${safe(r.student_name)}</td><td><button class="secondary" data-roster="${r.id}" data-active="${!r.active}">${r.active?'Active':'Inactive'}</button></td></tr>`).join('')}</tbody></table></div></section><section class="card"><h3>${t('teacherPhoto')}</h3><p>${t('photoNotice')}</p><form id="photoForm"><label>${t('teacherPhoto')}<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" required></label><button>${t('upload')}</button></form><p>${t('evidence')}: ${state.evidence.map(x=>safe(x.name)).join('، ')||'—'}</p><button type="button" data-action="evidenceList" class="secondary">${t('showPhotos')}</button></section>`:''}`;
+}
+function shell(content){const principal=isPrincipal(state.profile);return `<header class="appbar"><h1>${safe(setting('school_name')||'روزنامچہ حاضری')}</h1><button data-action="language">${lang==='ur'?'English':'اردو'}</button></header><nav><button data-view="home">${principal?t('dashboard'):t('myClasses')}</button><button data-view="points">${t('points')}</button><button data-view="roster">${t('rosterEvidence')}</button>${principal?`<button data-view="register">${t('register')}</button><button data-view="summary">${t('summary')}</button><button data-view="fullReport">Full report</button><button data-view="discrepancies">${t('discrepancies')}</button><button data-view="settings">${t('settings')}</button>`:''}<button class="secondary" data-action="logout">${t('logout')}</button></nav><main>${state.error?`<div class="error" role="alert">${safe(state.error)}</div>`:''}${content}</main><div class="status" id="status" role="status">${statusText()}</div><dialog id="entryDialog"></dialog>`;}
 function render(){
  app.dataset.ready='true';
  if(!db){app.innerHTML=`<main class="login card"><h2>روزنامچہ حاضری</h2><p>Configure Supabase to start. Copy <code>.env.example</code> to <code>.env</code> and enter the project URL and public anon key. See README.md.</p></main>`;return;}
  if(!state.ready){app.innerHTML='<main>Loading…</main>';return;}
  if(!state.profile){app.innerHTML=`<header class="appbar"><h1>روزنامچہ حاضری</h1><button data-action="language">${lang==='ur'?'English':'اردو'}</button></header><main class="login card"><h2>${t('login')}</h2>${state.error?`<div class="error">${safe(state.error)}</div>`:''}<form id="loginForm" autocomplete="off"><p class="warn">Principal account: use the <b>Principal sign in</b> button. It ignores a browser-saved username such as “admin”. If the password box autofills an old password, clear it and enter your current password last.</p><label>${t('username')}<input name="username" value="principal" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><label>${t('pin')}<input name="password" type="password" autocomplete="new-password" data-lpignore="true" required></label><div class="actions"><button type="submit" name="login_role" value="principal">Principal sign in</button><button type="submit" name="login_role" value="teacher" class="secondary">Teacher sign in</button></div></form></main>`;return;}
- app.innerHTML=shell(state.view==='settings'&&isPrincipal(state.profile)?settingsView():state.view==='register'&&isPrincipal(state.profile)?registerView():state.view==='summary'&&isPrincipal(state.profile)?summaryView():state.view==='fullReport'&&isPrincipal(state.profile)?fullReportView():state.view==='discrepancies'&&isPrincipal(state.profile)?discrepancyView():homeView());
+ app.innerHTML=shell(state.view==='roster'?rosterView():state.view==='points'?scoringView():state.view==='settings'&&isPrincipal(state.profile)?settingsView():state.view==='register'&&isPrincipal(state.profile)?registerView():state.view==='summary'&&isPrincipal(state.profile)?summaryView():state.view==='fullReport'&&isPrincipal(state.profile)?fullReportView():state.view==='discrepancies'&&isPrincipal(state.profile)?discrepancyView():homeView());
 }
 function dateBar(){return `<div class="row"><label>${t('date')}${inputDate('datePicker')}</label><span class="badge">${displayDate(state.date)}</span></div>`;}
+function visitLocked(cid){return state.visits.some(v=>v.class_id===cid&&v.locked);}
 function verificationMark(entry){return entry?.verification==='verified'?'✓':entry?.verification==='corrected'?'✗':entry?.source==='principal_on_behalf'?'*':'';}
-function entryCard(r){return `<div class="card"><div class="space"><h3>${safe(lang==='ur'?r.label_ur:r.label_en)}</h3><span class="badge">${r.entry?.source==='principal_on_behalf'?t('principalEntry'):r.entry?t('synced'):t('missing')} ${verificationMark(r.entry)}</span></div><p class="muted">${safe(r.incharge_name)} · ${t('strength')}: <b>${r.strength??t('missingStrength')}</b></p>${r.entry?`<p>${t('present')}: <b>${r.entry.present}</b> · ${t('absent')}: <b>${r.strength-r.entry.present}</b> · ${t('percent')}: <b>${pct(r.entry.present,r.strength)}%</b></p>`:''}${r.entry?.locked_by_principal&&!isPrincipal(state.profile)?`<p class="warn">${t('locked')}</p>`:''}${!r.entry||isPrincipal(state.profile)||(!r.entry.locked_by_principal&&state.date===karachiDate())?`<button data-entry="${r.id}" ${r.strength===null||!!state.finalization?.finalized_at?'disabled':''}>${t('enter')}</button>`:''}</div>`;}
+function entryCard(r){return `<div class="card"><div class="space"><h3>${safe(lang==='ur'?r.label_ur:r.label_en)}</h3><span class="badge">${r.entry?.source==='principal_on_behalf'?t('principalEntry'):r.entry?t('synced'):t('missing')} ${verificationMark(r.entry)}</span></div><p class="muted">${safe(r.incharge_name)} · ${t('strength')}: <b>${r.strength??t('missingStrength')}</b></p>${r.entry?`<p>${t('present')}: <b>${r.entry.present}</b> · ${t('absent')}: <b>${r.strength-r.entry.present}</b> · ${t('percent')}: <b>${pct(r.entry.present,r.strength)}%</b></p>`:''}${(r.entry?.locked_by_principal||visitLocked(r.id))&&!isPrincipal(state.profile)?`<p class="warn">${t('locked')}</p>`:''}${isPrincipal(state.profile)||(!r.entry?.locked_by_principal&&!visitLocked(r.id)&&state.date===karachiDate())?`<button data-entry="${r.id}" ${r.strength===null||!!state.finalization?.finalized_at?'disabled':''}>${t('enter')}</button>`:''}${isPrincipal(state.profile)?`<button class="secondary" data-visit="${r.id}" data-lock="${!visitLocked(r.id)}" ${state.finalization?.finalized_at?'disabled':''}>${visitLocked(r.id)?t('unlockVisit'):t('lockVisit')}</button>`:''}</div>`;}
 function homeView(){
  const principal=isPrincipal(state.profile),rs=state.rows,done=rs.filter(r=>r.entry),missing=rs.filter(r=>!r.entry),sum=totals(rs),statuses={verified:done.filter(r=>r.entry.verification==='verified').length,corrected:done.filter(r=>r.entry.verification==='corrected').length,notChecked:done.filter(r=>r.entry.verification==='not_checked').length};
  return `<h2>${principal?t('dashboard'):t('myClasses')}</h2>${!principal&&state.noticeEntries.length?`<div class="card"><h3>Principal updates</h3>${state.noticeEntries.map(n=>`<p class="warn">${safe(state.classes.find(c=>c.id===n.class_id)?.label_ur||'')} · ${displayDate(n.date)} — ${n.verification==='corrected'?`Principal corrected: ${n.teacher_reported_present} → ${n.present}`:n.verification==='verified'?t('verified'):`${t('principalEntry')}: ${n.present}`}</p>`).join('')}</div>`:''}${dateBar()}${state.schoolDay?.is_working===false?`<div class="warn">${t('holiday')}: ${safe(state.schoolDay.note||'')}</div>`:''}${principal?`<div class="grid"><div class="card"><div class="muted">${t('complete')}</div><div class="stat">${done.length} / ${rs.length}</div></div><div class="card"><div class="muted">${t('percent')}</div><div class="stat">${pct(sum.present,sum.countedStrength)}%</div><small>Submitted classes only · ${sum.submitted}</small></div></div><div class="grid"><div class="card">This week <div class="stat">${state.dashboard?.week??'—'}%</div></div><div class="card">This month <div class="stat">${state.dashboard?.month??'—'}%</div></div></div><div class="card"><h3>Last 30 days</h3>${trendChart(state.dashboard?.byDay||[])}</div><div class="card">${t('verified')}: ${statuses.verified} · ${t('corrected')}: ${statuses.corrected} · ${t('notChecked')}: ${statuses.notChecked} <button class="secondary" data-view="discrepancies">${t('report')}</button></div><div class="actions"><button data-view="register">${t('register')}</button><button data-action="print">${t('print')}</button></div><h3>${t('missing')} (${missing.length})</h3><div class="grid">${missing.map(r=>entryCard(r)+reminder(r)).join('')||`<p class="success">${t('complete')}</p>`}</div><h3>Highest 5 / Lowest 5</h3><div class="grid"><div class="card">${[...done].sort((a,b)=>pct(b.entry.present,b.strength)-pct(a.entry.present,a.strength)).slice(0,5).map(r=>`<p>${safe(r.label_ur)} · ${pct(r.entry.present,r.strength)}%</p>`).join('')}</div><div class="card">${[...done].sort((a,b)=>pct(a.entry.present,a.strength)-pct(b.entry.present,b.strength)).slice(0,5).map(r=>`<p>${safe(r.label_ur)} · ${pct(r.entry.present,r.strength)}%</p>`).join('')}</div></div><h3>${t('allClasses')}</h3>`:''}<div class="grid">${(principal?done:rs).map(entryCard).join('')||`<p>${t('empty')}</p>`}</div>`;
@@ -135,8 +172,37 @@ window.addEventListener('online',flush);
 app.addEventListener('click',async e=>{const btn=e.target.closest('button');if(!btn)return;try{
  if(btn.dataset.action==='language'){setLanguage(lang==='ur'?'en':'ur');render();}
  if(btn.dataset.action==='logout'){const id=state.profile.id;check(await db.auth.signOut());for(const k of Object.keys(localStorage))if(k.startsWith(`school:${id}:`))localStorage.removeItem(k);state.profile=null;state.view='home';render();}
- if(btn.dataset.view){state.view=btn.dataset.view;if(['summary','discrepancies'].includes(state.view))await loadReport();render();}
+ if(btn.dataset.view){state.view=btn.dataset.view;if(['summary','discrepancies'].includes(state.view))await loadReport();if(state.view==='roster')await loadRoster();render();}
  if(btn.dataset.entry)openEntry(btn.dataset.entry);
+ if(btn.dataset.visit){if(!confirm(btn.dataset.lock==='true'?t('lockVisit')+'?':t('unlockVisit')+'?'))return;check(await db.rpc('set_visit_lock',{cid:Number(btn.dataset.visit),target_date:state.date,should_lock:btn.dataset.lock==='true'}));await loadRows();render();}
+ if(btn.dataset.roster){check(await db.from('student_roster').update({active:btn.dataset.active==='true'}).eq('id',Number(btn.dataset.roster)));await loadRoster();render();}
+ if(btn.dataset.action==='evidenceList'){
+  const prefix=`${state.rosterClass}/${state.date}`;
+  const folders=check(await db.storage.from('assembly-evidence').list(prefix,{limit:100}));
+  const files=(await Promise.all(folders.map(async folder=>{
+   const path=`${prefix}/${folder.name}`;
+   const {data,error}=await db.storage.from('assembly-evidence').list(path,{limit:100});
+   if(error)throw error;return data.filter(f=>f.id).map(f=>`${path}/${f.name}`);
+  }))).flat();
+  if(!files.length){notice(t('empty'),'success');return;}
+  const links=check(await db.storage.from('assembly-evidence').createSignedUrls(files,120));
+  const dialog=document.querySelector('#entryDialog');
+  dialog.innerHTML=`<h2>${t('teacherPhoto')}</h2><p>${t('photoNotice')}</p>${links.map((x,i)=>x.error?`<p>${safe(x.error.message)}</p>`:`<figure><img src="${safe(x.signedUrl)}" alt="${t('teacherPhoto')}" style="max-width:100%;max-height:50vh"><figcaption>${safe(files[i].split('/').slice(0,3).join(' / '))}</figcaption></figure>`).join('')}<button data-action="close">${t('cancel')}</button>`;
+  dialog.showModal();
+ }
+ if(btn.dataset.review){const point=state.points.find(p=>p.id===Number(btn.dataset.review));if(!point)return;const decision=btn.dataset.decision;let approved_score=null,reason=null;if(decision==='approved'){const input=prompt(`${t('approved')} ${t('points')}`,String(point.points));if(input===null)return;if(input.trim()===''||!Number.isFinite(Number(input)))throw Error('Enter a valid score');approved_score=Number(input);}else {reason=prompt(t('note')+' / '+t('rejected'));if(reason===null)return;}check(await db.rpc('review_points',{point_id:point.id,decision,approved_score,reason}));await loadPoints();render();}
+ if(btn.dataset.editRule){const rule=state.scoringRules.find(r=>r.criterion_key===btn.dataset.editRule);if(!rule)return;const raw=prompt(`${t('maximum')} (${rule.criterion_key})`,String(rule.max_points??''));if(raw===null)return;const max=Number(raw);if(!raw.trim()||!Number.isFinite(max)||max<=0)throw Error('Set a positive maximum');const label_en=prompt('English label',rule.label_en);if(label_en===null)return;const label_ur=prompt('اردو',rule.label_ur);if(label_ur===null)return;check(await db.from('scoring_rules').update({max_points:max,label_en:label_en.trim(),label_ur:label_ur.trim()}).eq('criterion_key',rule.criterion_key));await loadPoints();render();}
+ if(btn.dataset.rule){check(await db.from('scoring_rules').update({active:btn.dataset.enable==='true'}).eq('criterion_key',btn.dataset.rule));await loadPoints();render();}
+ if(['pointsPrint','pointsExcel'].includes(btn.dataset.action)){
+  const [from,to]=monthRange(state.pointDate.slice(0,7));
+  const records=await fetchRange('teacher_points','date',from,to,'id');
+  const teachers=state.profiles.filter(p=>p.role==='teacher');
+  const criteria=state.scoringRules;
+  const header=['Teacher',...criteria.map(r=>r.label_en||r.criterion_key),'Approved total','Pending'];
+  const data=teachers.map(p=>{const mine=records.filter(x=>x.profile_id===p.id);return [p.full_name,...criteria.map(r=>mine.filter(x=>x.criterion_key===r.criterion_key&&x.status==='approved').reduce((n,x)=>n+Number(x.points),0)),mine.filter(x=>x.status==='approved').reduce((n,x)=>n+Number(x.points),0),mine.filter(x=>x.status==='pending').length];});
+  if(btn.dataset.action==='pointsPrint')printDocument(`${setting('school_name')} — ${t('points')}`,state.pointDate.slice(0,7),`<table><thead><tr>${header.map(x=>`<th>${safe(x)}</th>`).join('')}</tr></thead><tbody>${data.map(row=>`<tr>${row.map(v=>`<td>${safe(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`,setting('principal_title'));
+  else{const XLSX=await import('xlsx');const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([header,...data]),'Teacher points');XLSX.writeFile(wb,`teacher-points-${state.pointDate.slice(0,7)}.xlsx`);}
+ }
  if(btn.dataset.action==='close')document.querySelector('#entryDialog').close();
  if(btn.dataset.action==='print'){if(state.pending&&!confirm(t('exportWarning')))return;printRegister({rows:state.rows,date:state.date,settings:state.settings,finalization:{...state.finalization,finalizer:state.profiles.find(p=>p.id===state.finalization?.finalized_by)}});}
  if(btn.dataset.action==='fullPrint')printFullReport(state.fullReport);
@@ -150,9 +216,9 @@ app.addEventListener('click',async e=>{const btn=e.target.closest('button');if(!
  if(btn.dataset.action==='finalize'){const closing=!state.finalization?.finalized_at;if(!confirm(closing?'Finalize this day? Teacher entries will close.':'Reopen this day? This creates a revision.'))return;check(await db.rpc('set_day_finalization',{target_date:state.date,finalize:closing}));await loadRows();render();}
  if(btn.dataset.action==='changeOwnPassword'){const password=prompt('Choose a new password (at least 12 characters)');if(password===null)return;if(password.length<12)throw Error('Use at least 12 characters');const again=prompt('Confirm new password');if(again!==password)throw Error('Passwords do not match');check(await db.auth.updateUser({password}));notice('Password changed. Keep your new password private.','success');}
  if(btn.dataset.action==='backup'){
-  const names=['daily_attendance','attendance_audit','class_strength','classes','profiles','class_incharges','settings','day_finalization','school_days','scoring_rules','teacher_points'];
+  const names=['daily_attendance','attendance_audit','class_strength','classes','profiles','class_incharges','settings','day_finalization','school_days','scoring_rules','teacher_points','points_audit','student_roster','class_visits'];
   const pages=await Promise.all(names.map(fetchAll));
-  await downloadBackup(Object.fromEntries(pages.map((r,i)=>[['Attendance','Audit','Strength','Classes','Users','Assignments','Settings','Finalization','School days','Scoring rules','Teacher points'][i],r])));
+  await downloadBackup(Object.fromEntries(pages.map((r,i)=>[['Attendance','Audit','Strength','Classes','Users','Assignments','Settings','Finalization','School days','Scoring rules','Teacher points','Points audit','Student roster','Principal visits'][i],r])));
  }
  if(btn.dataset.verify){const cid=Number(btn.dataset.class),entry=state.rows.find(r=>r.id===cid)?.entry;if(!entry)return;let counted_present=null,counted_assembly=null,reason=null;if(btn.dataset.verify==='corrected'){const count=prompt(`${t('counted')} (0–${entry.strength_snapshot})`);if(count===null)return;if(!/^\d+$/.test(count))throw Error('Enter a whole number');counted_present=Number(count);if(setting('assembly_enabled')&&entry.assembly_present!==null){const a=prompt(t('assembly'),String(entry.assembly_present));if(a===null)return;if(!/^\d+$/.test(a))throw Error('Enter a whole number');counted_assembly=Number(a);}reason=prompt(t('note'))||null;}else if(!confirm(t('verified')+'?'))return;check(await db.rpc('verify_attendance',{cid,target_date:state.date,decision:btn.dataset.verify,counted_present,counted_assembly,reason}));document.querySelector('#entryDialog').close();await loadRows();render();}
  if(btn.dataset.unlock){if(!confirm('Allow the teacher to edit this attendance today?'))return;check(await db.rpc('unlock_attendance',{cid:Number(btn.dataset.unlock),target_date:state.date}));document.querySelector('#entryDialog').close();await loadRows();render();}
@@ -161,7 +227,9 @@ app.addEventListener('click',async e=>{const btn=e.target.closest('button');if(!
  }catch(ex){err(ex);}});
 app.addEventListener('input',e=>{if(e.target.closest('#entryForm'))updateCalc();});
 app.addEventListener('change',async e=>{try{
- if(e.target.id==='datePicker'){state.date=e.target.value;await loadRows();render();}
+ if(e.target.id==='datePicker'){state.date=e.target.value;await loadRows();if(state.view==='roster')await loadRoster();render();}
+ if(e.target.id==='rosterClass'){state.rosterClass=Number(e.target.value);await loadRoster();render();}
+ if(e.target.id==='pointDate'){state.pointDate=e.target.value;await loadPoints();render();}
  if(e.target.id==='monthPicker'){state.month=e.target.value;await loadReport();render();}
  if(e.target.classList.contains('assignSelect')){
   const class_id=Number(e.target.dataset.class),profile_id=e.target.value;
@@ -178,6 +246,16 @@ app.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;try{
   check(await db.auth.signInWithPassword({email,password}));
   await load();return;
  }
+ if(f.id==='rosterForm'){const x=Object.fromEntries(new FormData(f));check(await db.from('student_roster').insert({...x,class_id:state.rosterClass}));await loadRoster();render();return;}
+ if(f.id==='photoForm'){
+  const file=f.elements.photo.files[0],extension={'image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[file?.type];
+  if(!extension||file.size>5*1024*1024||file.size===0)throw Error('Choose a JPEG, PNG or WebP photo under 5 MB');
+  const path=`${state.rosterClass}/${state.date}/${state.profile.id}/${crypto.randomUUID()}.${extension}`;
+  check(await db.storage.from('assembly-evidence').upload(path,file,{contentType:file.type,upsert:false}));
+  await loadRoster();render();return;
+ }
+ if(f.id==='criterionForm'){const x=Object.fromEntries(new FormData(f));x.max_points=Number(x.max_points);x.input_type='numeric';x.entered_by='teacher';x.tiers=[];check(await db.from('scoring_rules').insert(x));await loadPoints();render();return;}
+ if(f.classList.contains('pointForm')){const x=new FormData(f);check(await db.rpc('submit_points',{target_profile:f.dataset.profile,target_date:scoreDate(state.scoringRules.find(r=>r.criterion_key===f.dataset.criterion)?.frequency,state.pointDate),criterion:f.dataset.criterion,score:Number(x.get('score')),details:String(x.get('details')||'')}));await loadPoints();render();return;}
  if(f.id==='entryForm'){
   const r=state.rows.find(x=>x.id===Number(f.dataset.class)),raw=f.elements.count.value;
   if(raw===''||!Number.isInteger(Number(raw)))throw Error('Enter a whole number');
