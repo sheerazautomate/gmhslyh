@@ -17,3 +17,14 @@
 - [ ] Leave once per month: 0→2, 1→1, 2→0, 3+→0; no negative scores; principal can edit starting points/deduction.
 - [ ] Remaining 13 user-named criteria have disabled placeholders; enter paper tiers and unspecified frequency from section 7, then enable only approved rows. Enrollment remains uncapped per-entry, with 3-per-student parameter pending tier confirmation.
 - [ ] Monthly cap empty means none; if configured, apply per calendar month to approved report totals without rewriting raw scores or audit.
+
+## Section 7 paper-sheet checks (not yet run on real staff accounts)
+
+- [ ] 15 criteria + Remarks appear in each teacher's monthly sheet; no duplicated dates; weekend/holiday rows omitted except explicit working override.
+- [ ] Student attendance 79/80/89/90% maps to 0/1/1/2; multi-class average versus weighted total matches setting. Principal correction retains original point basis.
+- [ ] Complete uniform 69/70/80/90% maps to 0/1/2/3; result file 89/90/100% maps to 0/2/5; donation 999/1000/5000/10000 maps to 0/1/5/10.
+- [ ] Enrollment 0/5/6/10/11 students maps to 0/5/12/20/33, without a per-entry maximum. Principal can edit tier thresholds and rates.
+- [ ] Weekly/monthly values appear once on their first working day; across a month boundary the weekly value belongs to the month of its Monday.
+- [ ] Two extra duties on the same day create two separate audited one-point events; retrying the same event UUID creates no duplicate. Result file can switch to per-update mode.
+- [ ] Principal can edit Remarks, review pending items and export the selected teacher's sheet to landscape PDF and XLSX. Teacher cannot edit the read-only sheet or another teacher's entries.
+- [ ] With ranking disabled, a teacher cannot call points_leaderboard; with it enabled, aggregates display but no other teacher's raw entries are exposed.
