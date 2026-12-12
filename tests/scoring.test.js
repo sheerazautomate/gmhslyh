@@ -8,7 +8,7 @@ test('scout scores 2 per student, at most 5 students',()=>{
  assert.throws(()=>calculateScore(scout,6));
  assert.throws(()=>calculateScore(scout,1.5));
 });
-test('monthly leave floors at zero for 2 or more leaves',()=>{
+test('daily leave observation floors at zero for 2 or more leaves',()=>{
  for(const [count,points] of [[0,2],[1,1],[2,0],[3,0],[10,0]])assert.equal(calculateScore(leave,count),points);
  assert.throws(()=>calculateScore(leave,-1));
  assert.throws(()=>calculateScore(leave,0.5));
