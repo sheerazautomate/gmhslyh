@@ -35,10 +35,10 @@ Mobile-first Urdu/English PWA for **گورنمنٹ ماڈل ہائیرسیکنڈ
    ```sh
    supabase login
    supabase link --project-ref YOUR_PROJECT_REF
-   supabase functions deploy manage-user
+   supabase functions deploy manage-user --no-verify-jwt
    ```
-   Edge Functions have their project's `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` environment variables. Verify they are available in your project. Only an authenticated active principal can call this function; it checks the caller on the server.
-4. Copy `.env.example` to `.env` and paste the project's **public anon key** and URL. Run `npm install && npm run dev`. Sign in as `principal` with the password chosen above. In Settings, add teacher accounts and assign classes. Each teacher's username is converted to `<username>@users.example.com` internally; phone numbers may be used as the username. Passwords have a minimum length of 6; use longer, unique passwords in practice.
+   Edge Functions have their project's `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` environment variables. Verify they are available in your project. The gateway JWT check is disabled only so unauthenticated browser **OPTIONS preflights** receive CORS headers; the function itself requires a valid bearer token, verifies it via Supabase Auth, and confirms the caller is an active principal before performing any account operation. Its CORS allowlist includes this Pages origin and local development. When hosting on another origin, explicitly add that origin to `supabase/functions/manage-user/index.ts` and redeploy. Never expose the service-role key in the browser.
+4. Copy `.env.example` to `.env` and paste the project's **public anon key** and URL. Run `npm install && npm run dev`. Sign in as `principal` with the password chosen above. In Settings, add teacher accounts and assign classes. If account creation fails, the form now displays the API’s actual error; record its text **without** sending passwords or PINs. Usernames must contain 3–40 English letters/digits/underscores/+ (spaces/hyphens/parentheses are normalized out). A successful create shows a confirmation before the class-assignment step. Each teacher's username is converted to `<username>@users.example.com` internally; phone numbers may be used as the username. Passwords have a minimum length of 6; use longer, unique passwords in practice.
 5. Set the actual enrollment for 9-B and 9-D in Settings. Seed strengths start in 2020; you can add effective-dated changes without rewriting attendance snapshots. Configure school header and cutoff in Settings.
 
 ## Deploy static frontend (GitHub Pages)

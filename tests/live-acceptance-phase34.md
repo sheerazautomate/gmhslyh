@@ -38,3 +38,9 @@
 - [ ] Principal-observed extra duty can be approved or rejected after a teacher submission; both versions are auditable.
 - [ ] Month sheet, leaderboard and full report agree on approved daily totals; no implicit monthly cap. A finalized date rejects visit edits until reopened.
 - [ ] Daily zero-leave entries score 2 **per day** as explicitly selected; compare with the former monthly policy before actual school use.
+
+## Principal account creation (repair deployed; requires principal browser check)
+
+- [ ] From Pages as an active principal, create a teacher with a unique username and a private password. Browser OPTIONS responds 204 with the correct CORS origin; POST succeeds; created profile appears in Settings; teacher can sign in and has no principal permissions.
+- [ ] Anonymous or teacher bearer tokens cannot create/reset users. Duplicate username and weak password show helpful errors without displaying or logging the password. Public signup remains disabled.
+- [ ] If creation succeeded but refreshing the profile list fails, the page says account **was created**; do not retry the same username blindly.
