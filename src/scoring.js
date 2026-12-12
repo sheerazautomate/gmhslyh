@@ -4,6 +4,9 @@ export function calculateScore(rule,raw){
  if(raw===''||raw===null||raw===undefined)throw Error('Enter a value');
  const x=Number(raw),params=rule.formula_config||{};
  if(!Number.isFinite(x)||x<0)throw Error('Enter a non-negative number');
+ if(['count','yes_no','choice'].includes(rule.input_type)&&!Number.isInteger(x))throw Error('Whole number required');
+ if(rule.input_type==='percent'&&x>100)throw Error('Percent above 100');
+ if(rule.input_type==='yes_no'&&x>1)throw Error('Enter 0 or 1');
  const required=(key)=>{const n=Number(params[key]);if(!Number.isFinite(n)||n<0)throw Error(`Invalid ${key} in the rubric`);return n;};
  let points;
  switch(rule.formula_type||'manual'){
@@ -23,8 +26,7 @@ export function calculateScore(rule,raw){
   case 'tiers':{
    if(!Array.isArray(rule.tiers)||!rule.tiers.length)throw Error('Tier definitions missing');
    const tier=rule.tiers.filter(t=>x>=Number(t.min)).sort((a,b)=>Number(b.min)-Number(a.min))[0];
-   if(!tier)throw Error('No matching tier');
-   points=Number(tier.points);break;
+   points=tier?Number(tier.points)*(params.multiply_by_input===true?x:1):0;break;
   }
   default:throw Error('Unsupported scoring formula');
  }
