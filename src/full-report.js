@@ -1,7 +1,8 @@
 import {pct,safe,displayDate} from './core.js';
+import {approvedTotal} from './points.js';
 import {strengthAt,summarize,discrepancies} from './summary.js';
 import {summaryTable,discrepancyTable} from './report-export.js';
-export function buildFullData({classes,assignments,profiles,entries,strengths,days,start,end,school,emis,generatedBy,points=[]}){
+export function buildFullData({classes,assignments,profiles,entries,strengths,days,start,end,school,emis,generatedBy,points=[],monthlyCap=null}){
  const daily=days.map(date=>{
   const records=classes.map(c=>{const e=entries.find(x=>x.date===date&&x.class_id===c.id);return {cls:c,entry:e,strength:strengthAt(c,date,strengths,entries)};});
   const recorded=records.filter(r=>r.entry);
@@ -15,7 +16,7 @@ export function buildFullData({classes,assignments,profiles,entries,strengths,da
  const incharges=summarize(classes,assignments,profiles,entries,strengths,days,block);
  const gaps=discrepancies(entries,assignments,profiles,classes);
  const checks={verified:entries.filter(e=>e.verification==='verified').length,corrected:entries.filter(e=>e.verification==='corrected').length,notChecked:entries.filter(e=>e.verification==='not_checked').length};
- const pointTotals=profiles.filter(p=>p.role==='teacher').map(p=>({name:p.full_name,total:points.filter(x=>x.profile_id===p.id&&x.status==='approved').reduce((n,x)=>n+Number(x.points),0)}));
+ const pointTotals=profiles.filter(p=>p.role==='teacher').map(p=>({name:p.full_name,total:approvedTotal(points.filter(x=>x.profile_id===p.id),monthlyCap)}));
  return {start,end,school,emis,generatedBy,daily,classRows,best:ranked.slice(0,5),worst:ranked.slice(-5).reverse(),average:pct(sumPresent,sumEnrollment),missing:daily.flatMap(d=>d.missing.map(c=>`${displayDate(d.date)} ${c}`)),incharges,gaps,checks,pointTotals,pointsAvailable:points.length>0};
 }
 const table=(heads,rows)=>`<table><thead><tr>${heads.map(h=>`<th>${safe(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(v=>`<td>${safe(v??'—')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
