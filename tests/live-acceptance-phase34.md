@@ -10,3 +10,10 @@
 - [ ] Photo contains only consented adults and is treated as evidence, never automatic points or student attendance.
 - [ ] Android Chrome Add to Home Screen works; airplane mode attendance sync tested; points/photo/roster require connectivity.
 - [ ] Actual Android print preview has joined RTL Urdu and an A4 register; long-range report pages do not clip; confirm backup/restore and separate image retention.
+
+## Approved rubric clarification (pending section 7 source)
+
+- [ ] Scout frequency verified against section 7 before enabling; 0–5 student input computes 0–10 by 2s; server rejects 6 and non-integers.
+- [ ] Leave once per month: 0→2, 1→1, 2→0, 3+→0; no negative scores; principal can edit starting points/deduction.
+- [ ] Remaining 13 user-named criteria have disabled placeholders; enter paper tiers and unspecified frequency from section 7, then enable only approved rows. Enrollment remains uncapped per-entry, with 3-per-student parameter pending tier confirmation.
+- [ ] Monthly cap empty means none; if configured, apply per calendar month to approved report totals without rewriting raw scores or audit.
